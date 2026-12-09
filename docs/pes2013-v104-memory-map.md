@@ -25,9 +25,11 @@ Verificado en vivo el 8 dic 2026 mediante lectura `ReadProcessMemory` (solo lect
 | `+0x02` | `u16` | Goles 2.º tiempo |
 | `+0x04` | `u16` | Goles 1.er tiempo prórroga |
 | `+0x06` | `u16` | Goles 2.º tiempo prórroga *(Total = suma de los 4 `u16`)* |
-| `+0x08` | `u16` | Tiros al arco |
-| `+0x0E` | `u16` | Tiros totales |
-| `+0x14` | `u16` | Faltas cometidas |
+| `+0x08` | `u16` | Goles totales (`3` - `1`) |
+| `+0x0E` | `u16` | Tiros totales (`11` - `7`) |
+| `+0x12` | `u16` | Tiros a puerta (`10` - `2`) |
+| `+0x14` | `u16` | Faltas cometidas (`10` - `1`) |
+| `+0x16` | `u16` | Fueras de juego (`4` - `1`) |
 | `+0x1C` | `u8` | Tarjetas amarillas del equipo |
 | `+0x1D` | `u8` | Tarjetas rojas del equipo |
 | `+0x20` | `u32` | Ticks de posesión (`% = round(100 * H / (H + A))`) |
