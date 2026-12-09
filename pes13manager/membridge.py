@@ -48,6 +48,9 @@ OFF_PL_GOALS = 0x00                # u16
 OFF_PL_SOT = 0x08                  # u16
 OFF_PL_ASSISTS = 0x0C              # u16
 OFF_PL_SHOTS = 0x0E                # u16
+OFF_PL_FOULS = 0x14                # u16
+OFF_PL_YELLOWS = 0x1C              # u16 (mirrors team header +0x1C)
+OFF_PL_REDS = 0x1E                 # u16 (mirrors team header +0x1E)
 ADDR_RECENT_GOAL_MINS = 0x016F0BF0 # 4 x u8 (newest-first, 0xFF = empty)
 ADDR_RECENT_GOAL_PIDS = 0x016F0BF4 # 2 x u16 (newest-first player IDs)
 
@@ -366,19 +369,28 @@ def read_live_match_raw() -> Optional[Dict[str, Any]]:
             in_match = (h_tid > 0 and a_tid > 0 and (tot_t > 0 or h_goals > 0 or a_goals > 0 or h_shots > 0 or a_shots > 0))
             h_poss = int(round(100.0 * h_poss_t / tot_t)) if tot_t > 0 else 50
 
-            # Per-slot goals & assists (slots 0..17)
+            # Per-slot goals, assists, shots, yellow & red cards (slots 0..17)
             home_slots = []
             away_slots = []
             for side_base, target_list in ((ADDR_HOME_STATS, home_slots), (ADDR_AWAY_STATS, away_slots)):
                 for slot in range(18):
-                    rec = mem.read_bytes(side_base + OFF_PLAYER_ARRAY + slot * PLAYER_STAT_STRIDE, 0x14)
-                    if not rec or len(rec) < 0x10:
+                    rec = mem.read_bytes(side_base + OFF_PLAYER_ARRAY + slot * PLAYER_STAT_STRIDE, 0x22)
+                    if not rec or len(rec) < 0x20:
                         continue
                     g = struct.unpack_from("<H", rec, OFF_PL_GOALS)[0]
                     ast = struct.unpack_from("<H", rec, OFF_PL_ASSISTS)[0]
                     sh = struct.unpack_from("<H", rec, OFF_PL_SHOTS)[0]
-                    if (g > 0 and g < 20) or (ast > 0 and ast < 20):
-                        target_list.append({"slot": slot, "goals": g, "assists": ast, "shots": sh})
+                    yel = struct.unpack_from("<H", rec, OFF_PL_YELLOWS)[0]
+                    red = struct.unpack_from("<H", rec, OFF_PL_REDS)[0]
+                    if (0 < g < 20) or (0 < ast < 20) or (0 < yel < 5) or (0 < red < 3):
+                        target_list.append({
+                            "slot": slot,
+                            "goals": g if g < 20 else 0,
+                            "assists": ast if ast < 20 else 0,
+                            "shots": sh if sh < 50 else 0,
+                            "yellows": yel if yel < 5 else 0,
+                            "reds": red if red < 3 else 0,
+                        })
 
             # Recent goal minutes & player IDs (0x016F0BF0)
             recent_goals = []

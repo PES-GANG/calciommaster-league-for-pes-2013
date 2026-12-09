@@ -602,7 +602,7 @@ class ManagerHandler(BaseHTTPRequestHandler):
                     if s["slot"] >= len(sq):
                         continue
                     p = sq[s["slot"]]
-                    for g_i in range(s["goals"]):
+                    for g_i in range(s.get("goals", 0)):
                         m_list = min_by_pid.get(p["player_id"])
                         minute = m_list.pop() if m_list else min(90, 20 + len(events) * 18)
                         assist_pid = 0
@@ -617,6 +617,24 @@ class ManagerHandler(BaseHTTPRequestHandler):
                             "player_id": p["player_id"],
                             "player_name": p["name"],
                             "assist_player_id": assist_pid,
+                        })
+                    for _ in range(s.get("yellows", 0)):
+                        events.append({
+                            "minute": 60,
+                            "event_type": "yellow",
+                            "team_id": tid,
+                            "player_id": p["player_id"],
+                            "player_name": p["name"],
+                            "assist_player_id": 0,
+                        })
+                    for _ in range(s.get("reds", 0)):
+                        events.append({
+                            "minute": 75,
+                            "event_type": "red",
+                            "team_id": tid,
+                            "player_id": p["player_id"],
+                            "player_name": p["name"],
+                            "assist_player_id": 0,
                         })
             events.sort(key=lambda e: e["minute"])
             self._send_json({

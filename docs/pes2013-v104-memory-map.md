@@ -25,8 +25,11 @@ Verificado en vivo el 8 dic 2026 mediante lectura `ReadProcessMemory` (solo lect
 | `+0x20` | `u32` | Ticks de posesión (`% = round(100 * H / (H + A))`) |
 | `+0x24` | `18 × 0x2C` | Arreglo por jugador (índice = casillero del plantel `0..17`) |
 
-### Registro por jugador (44 bytes, stride `0x2C`)
+### Registro por jugador (44 bytes, stride `0x2C`, espejo exacto del bloque de equipo)
 - `+0x00` (`u16`): Goles del jugador
 - `+0x08` (`u16`): Tiros al arco
 - `+0x0C` (`u16`): Asistencias
 - `+0x0E` (`u16`): Tiros totales
+- `+0x14` (`u16`): Faltas cometidas
+- `+0x1C` (`u16`): Tarjetas amarillas (verificado con amarilla a Nicolás Meza, casillero 6)
+- `+0x1E` (`u16`): Tarjetas rojas

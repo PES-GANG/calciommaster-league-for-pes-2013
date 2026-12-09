@@ -1517,7 +1517,7 @@ async function importLivePesMatch(fixtureId) {
     const warn = (res.home_team_id !== f.home_team_id && !swapped)
       ? ` (Aviso: en PES 2013 jugaban ${res.home_name} vs ${res.away_name})`
       : "";
-    toast(`📡 Leído desde PES 2013: ${hg}-${ag}, tiros ${hs}-${as_}, posesión ${hp}%, ${(res.events || []).length} gol(es)${warn}`);
+    toast(`📡 Leído desde PES 2013: ${hg}-${ag}, tiros ${hs}-${as_}, posesión ${hp}%, ${(res.events || []).length} evento(s)${warn}`);
   } catch (e) {
     toast(e.message, true);
   }
