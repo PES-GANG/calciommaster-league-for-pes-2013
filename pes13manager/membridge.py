@@ -55,6 +55,8 @@ OFF_PL_YELLOWS = 0x1C              # u8 (mirrors team header +0x1C)
 OFF_PL_REDS = 0x1D                 # u8 (mirrors team header +0x1D)
 ADDR_RECENT_GOAL_MINS = 0x016F0BF0 # 4 x u8 (newest-first, 0xFF = empty)
 ADDR_RECENT_GOAL_PIDS = 0x016F0BF4 # up to 4 x u16 (newest-first player IDs)
+ADDR_HOME_SLOT_MAP = 0x01A25E30    # 18 x u8: matchday slot 0..17 -> EDIT.bin squad_slot 0..31 (0xFF = unused)
+ADDR_AWAY_SLOT_MAP = 0x01A25E42    # 18 x u8: matchday slot 0..17 -> EDIT.bin squad_slot 0..31 (0xFF = unused)
 
 
 def session_backup_path(edit_path: str) -> str:
@@ -380,10 +382,17 @@ def read_live_match_raw() -> Optional[Dict[str, Any]]:
             in_match = (h_tid > 0 and a_tid > 0 and (tot_t > 0 or h_goals > 0 or a_goals > 0 or h_shots > 0 or a_shots > 0))
             h_poss = int(round(100.0 * h_poss_t / tot_t)) if tot_t > 0 else 50
 
+            # Matchday slot (0..17) -> actual squad_slot (0..31) mapping (handles subs & pre-match swaps!)
+            h_slot_map = mem.read_bytes(ADDR_HOME_SLOT_MAP, 18) or bytes(range(18))
+            a_slot_map = mem.read_bytes(ADDR_AWAY_SLOT_MAP, 18) or bytes(range(18))
+
             # Per-slot goals (sum of 1H+2H+ET1+ET2), assists, shots, u8 yellow & u8 red cards (slots 0..17)
             home_slots = []
             away_slots = []
-            for side_base, target_list in ((ADDR_HOME_STATS, home_slots), (ADDR_AWAY_STATS, away_slots)):
+            for side_base, slot_map, target_list in (
+                (ADDR_HOME_STATS, h_slot_map, home_slots),
+                (ADDR_AWAY_STATS, a_slot_map, away_slots),
+            ):
                 for slot in range(18):
                     rec = mem.read_bytes(side_base + OFF_PLAYER_ARRAY + slot * PLAYER_STAT_STRIDE, 0x20)
                     if not rec or len(rec) < 0x1E:
@@ -395,8 +404,11 @@ def read_live_match_raw() -> Optional[Dict[str, Any]]:
                     yel = rec[OFF_PL_YELLOWS]
                     red = rec[OFF_PL_REDS]
                     if (0 < g < 20) or (0 < ast < 20) or (0 < yel < 5) or (0 < red < 3):
+                        mapped = slot_map[slot] if slot < len(slot_map) else slot
+                        squad_slot = int(mapped) if mapped < 32 else slot
                         target_list.append({
-                            "slot": slot,
+                            "match_slot": slot,
+                            "slot": squad_slot,
                             "goals": g if g < 20 else 0,
                             "assists": ast if ast < 20 else 0,
                             "shots": sh if sh < 50 else 0,

@@ -13,7 +13,9 @@ Verificado en vivo el 8 dic 2026 mediante lectura `ReadProcessMemory` (solo lect
 | `0x01A25220` | struct | Bloque de estadísticas **Local** | Stride `0x33C` (828 B) hasta Visitante |
 | `0x01A2555C` | struct | Bloque de estadísticas **Visitante** | Mismo layout que Local |
 | `0x016F0BF0` | `4 × u8` | Minutos de los últimos goles | Más reciente primero (`0xFF` = vacío) |
-| `0x016F0BF4` | `2 × u16` | Player IDs de los últimos goles | Más reciente primero (`EDIT.bin` `player_id`) |
+| `0x016F0BF4` | `4 × u16` | Player IDs de los últimos goles | Más reciente primero (`EDIT.bin` `player_id`) |
+| `0x01A25E30` | `18 × u8` | Mapa casillero partido → plantel **Local** | Traduce titulares `0..10` y suplentes ingresados `11..17` al casillero real `0..31` de `EDIT.bin` (`0xFF` = sin usar) |
+| `0x01A25E42` | `18 × u8` | Mapa casillero partido → plantel **Visitante** | Verificado con Damián Pizarro (ingresó en `slot 11` → `0x15` = casillero `21` de `EDIT.bin`) |
 
 ## Layout del bloque de estadísticas (`0x01A25220` / `0x01A2555C`)
 
