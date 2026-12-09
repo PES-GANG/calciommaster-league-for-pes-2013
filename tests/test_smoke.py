@@ -11,7 +11,7 @@ import json
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from pes13manager import db as dbmod, engine, pes13_io, server
+from pes13manager import db as dbmod, engine, membridge, pes13_io, server
 
 
 def run_tests() -> None:
@@ -72,18 +72,26 @@ def run_tests() -> None:
             print("Traspaso:", tr)
             assert tr["accepted"], tr
 
-            # Sync to temp EDIT.bin & verify binary integrity
+            # Sync to temp EDIT.bin & verify binary integrity + clean-session auto-restore
+            import hashlib
+            orig_md5 = hashlib.md5(open(tmp_edit, "rb").read()).hexdigest()
             nxt = cdb.conn.execute("SELECT id FROM fixtures WHERE season=1 AND played=0 LIMIT 1").fetchone()
             sync_res = engine.sync_to_editbin(cdb, fixture_id=nxt["id"])
             print("Sync EDIT.bin:", sync_res)
             assert os.path.getsize(tmp_edit) == pes13_io.SIZE
             assert os.path.isfile(tmp_edit + ".pes13manager-original")
+            assert sync_res["session_active"] is True
             eb2 = pes13_io.EditBin(tmp_edit)
             assert len(eb2.pidx) == len(eb.pidx)
             # Confirm transferred player is now in the user team's squad in EDIT.bin!
             synced_sq_ids = {pid for pid, _ in eb2.squad(eb2.teams[primera.team_ids[0]])}
             assert target["player_id"] in synced_sq_ids, "Fichaje no reflejado en EDIT.bin"
-            print("Verificación de EDIT.bin cifrado y fichaje aplicado: OK")
+            # Verify automatic session restore puts the exact original bytes back!
+            ok_rest, msg_rest = membridge.restore_session(reason="test")
+            assert ok_rest, msg_rest
+            restored_md5 = hashlib.md5(open(tmp_edit, "rb").read()).hexdigest()
+            assert restored_md5 == orig_md5, "EDIT.bin restaurado no coincide byte-a-byte con el original"
+            print("Verificación de EDIT.bin cifrado, fichaje y restauración exacta: OK")
 
             # Simulate full season (League + Cup + Promotion Playoff)
             rounds_run = 0

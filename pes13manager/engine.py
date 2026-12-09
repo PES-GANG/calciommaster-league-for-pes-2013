@@ -9,6 +9,7 @@ import random
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from . import membridge
 from .db import CareerDB, career_db_path, slugify
 from .pes13_io import (
     ABIL,
@@ -1574,15 +1575,21 @@ def _run_ai_transfers(db: CareerDB, season: int, round_num: int) -> None:
 
 # ------------------------------------------------------------------ Safe PES 2013 EDIT.bin Sync Bridge
 
-def sync_to_editbin(db: CareerDB, fixture_id: Optional[int] = None) -> Dict[str, Any]:
+def sync_to_editbin(db: CareerDB, fixture_id: Optional[int] = None, auto_restore: bool = True) -> Dict[str, Any]:
     """Writes career squads, transfers, development, and matchday XIs safely into EDIT.bin.
 
-    Always preserves an immutable backup at EDIT.bin.pes13manager-original before modifying anything.
+    Always preserves an immutable backup at EDIT.bin.pes13manager-original AND begins a clean
+    session snapshot (.mlplus-session-bak) so EDIT.bin is automatically restored when pes2013.exe
+    or Master League+ closes.
     If `fixture_id` is given, ensures injured/suspended players of BOTH match teams are moved off the starting XI.
     """
     edit_path = db.get_meta("edit_path") or ""
     if not edit_path or not os.path.isfile(edit_path):
         raise ValueError(f"No se encontró EDIT.bin en: {edit_path}")
+
+    # Snapshot pre-session EDIT.bin before modifying it
+    career_id = db.get_meta("career_id") or ""
+    membridge.begin_clean_session(edit_path, career_id=career_id, fixture_id=fixture_id, auto_restore=auto_restore)
 
     eb = EditBin(edit_path)
     features = db.get_features()
@@ -1708,4 +1715,6 @@ def sync_to_editbin(db: CareerDB, fixture_id: Optional[int] = None) -> Dict[str,
         "warnings": benched_warnings,
         "synced_at": ts,
         "backup_exists": os.path.isfile(edit_path + ".pes13manager-original"),
+        "session_active": membridge.load_active_session() is not None,
+        "auto_restore": auto_restore,
     }

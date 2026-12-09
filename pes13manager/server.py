@@ -11,7 +11,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import engine
+from . import engine, membridge
 from .db import (
     BASE_DIR,
     CACHE_DIR,
@@ -402,6 +402,8 @@ class ManagerHandler(BaseHTTPRequestHandler):
                     "emblem_sig": emblem_sig,
                     "pes2013_running": is_pes2013_running(),
                     "backup_exists": bool(edit_path and os.path.isfile(edit_path + ".pes13manager-original")),
+                    "session_active": membridge.load_active_session() is not None,
+                    "live_match": membridge.get_live_or_captured_match(),
                 },
                 "features": features,
                 "divisions": divs,
@@ -573,6 +575,67 @@ class ManagerHandler(BaseHTTPRequestHandler):
             })
             return
 
+        if sub == "pes/live_match":
+            snap = membridge.get_live_or_captured_match()
+            if not snap:
+                self._send_json({"available": False, "message": "No hay ningún partido activo o capturado en PES 2013."})
+                return
+            h_tid = snap["home_team_id"]
+            a_tid = snap["away_team_id"]
+            ht = db.get_team(h_tid)
+            at = db.get_team(a_tid)
+            h_sq = db.get_squad(h_tid) if ht else []
+            a_sq = db.get_squad(a_tid) if at else []
+
+            # Build minute lookup by player_id from recent_goals
+            min_by_pid: Dict[int, List[int]] = {}
+            for rg in snap.get("recent_goals") or []:
+                min_by_pid.setdefault(rg["player_id"], []).append(rg["minute"])
+
+            events: List[Dict[str, Any]] = []
+            for tid, sq, slots_info in ((h_tid, h_sq, snap.get("home_slots", [])), (a_tid, a_sq, snap.get("away_slots", []))):
+                assisters_pool: List[int] = []
+                for s in slots_info:
+                    if s["slot"] < len(sq) and s["assists"] > 0:
+                        assisters_pool.extend([sq[s["slot"]]["player_id"]] * s["assists"])
+                for s in slots_info:
+                    if s["slot"] >= len(sq):
+                        continue
+                    p = sq[s["slot"]]
+                    for g_i in range(s["goals"]):
+                        m_list = min_by_pid.get(p["player_id"])
+                        minute = m_list.pop() if m_list else min(90, 20 + len(events) * 18)
+                        assist_pid = 0
+                        for idx_a, cand in enumerate(assisters_pool):
+                            if cand != p["player_id"]:
+                                assist_pid = assisters_pool.pop(idx_a)
+                                break
+                        events.append({
+                            "minute": minute,
+                            "event_type": "goal",
+                            "team_id": tid,
+                            "player_id": p["player_id"],
+                            "player_name": p["name"],
+                            "assist_player_id": assist_pid,
+                        })
+            events.sort(key=lambda e: e["minute"])
+            self._send_json({
+                "available": True,
+                "live": snap.get("live", False),
+                "captured_at": snap.get("captured_at", ""),
+                "home_team_id": h_tid,
+                "away_team_id": a_tid,
+                "home_name": ht["name"] if ht else f"Team {h_tid}",
+                "away_name": at["name"] if at else f"Team {a_tid}",
+                "home_goals": snap["home_goals"],
+                "away_goals": snap["away_goals"],
+                "home_shots": snap["home_shots"],
+                "away_shots": snap["away_shots"],
+                "home_possession": snap["home_possession"],
+                "events": events,
+            })
+            return
+
         if sub == "finances":
             user_team = db.get_team(user_tid) if user_tid else None
             squad = db.get_squad(user_tid) if user_tid else []
@@ -615,8 +678,11 @@ class ManagerHandler(BaseHTTPRequestHandler):
 
         if path == "/api/system/restore_editbin":
             cfg = load_config()
-            edit_path = body.get("edit_path") or cfg.get("edit_path") or autodetect_paths()["edit_path"]
-            ok, msg = restore_original_editbin(edit_path)
+            edit_path = body.get("edit_path") or cfg.get("edit_path") or str(autodetect_paths()["edit_path"])
+            if membridge.load_active_session():
+                ok, msg = membridge.restore_session(reason="botón restaurar")
+            else:
+                ok, msg = restore_original_editbin(edit_path)
             _EDIT_CACHE.pop(edit_path, None)
             self._send_json({"ok": ok, "message": msg}, status=200 if ok else 400)
             return
@@ -652,6 +718,7 @@ class ManagerHandler(BaseHTTPRequestHandler):
                 played_in_pes=bool(body.get("played_in_pes", True)),
             )
             db.commit()
+            membridge.clear_captured_match()
             auto_adv = body.get("advance_round", True)
             adv_res = engine.advance_round(db) if auto_adv else None
             self._send_json({"ok": True, "fixture": res, "advanced": adv_res})
@@ -661,6 +728,7 @@ class ManagerHandler(BaseHTTPRequestHandler):
             fid = int(body["fixture_id"])
             res = engine.simulate_fixture(db, fid)
             db.commit()
+            membridge.clear_captured_match()
             auto_adv = body.get("advance_round", True)
             adv_res = engine.advance_round(db) if auto_adv else None
             self._send_json({"ok": True, "fixture": res, "advanced": adv_res})
@@ -733,7 +801,8 @@ class ManagerHandler(BaseHTTPRequestHandler):
 
         if sub == "pes/sync":
             fid = int(body["fixture_id"]) if body.get("fixture_id") else None
-            res = engine.sync_to_editbin(db, fixture_id=fid)
+            auto_restore = bool(body.get("auto_restore", True))
+            res = engine.sync_to_editbin(db, fixture_id=fid, auto_restore=auto_restore)
             _EDIT_CACHE.pop(res["edit_path"], None)
             if body.get("launch_game"):
                 ok, msg = launch_pes2013(db.get_meta("game_dir") or "")
@@ -789,6 +858,9 @@ def _bind_server(host: str, port: int) -> ThreadingHTTPServer:
 
 
 def run_server(host: str = "127.0.0.1", port: int = 8713, open_browser: bool = True, desktop_window: bool = False) -> None:
+    recovered = membridge.recover_stale_session_on_startup()
+    if recovered:
+        print(f"[Master League+] {recovered}")
     srv = _bind_server(host, port)
     actual_port = srv.server_address[1]
     url = f"http://{host}:{actual_port}"
@@ -810,6 +882,7 @@ def run_server(host: str = "127.0.0.1", port: int = 8713, open_browser: bool = T
             )
             webview.start(gui="edgechromium")
             srv.shutdown()
+            membridge.restore_on_app_exit()
             return
         except Exception as e:
             print(f"Aviso: no se pudo iniciar ventana WebView2 ({e}); abriendo en navegador...")
@@ -819,6 +892,7 @@ def run_server(host: str = "127.0.0.1", port: int = 8713, open_browser: bool = T
                 t.join()
             except KeyboardInterrupt:
                 srv.shutdown()
+                membridge.restore_on_app_exit()
             return
 
     if open_browser:
@@ -831,3 +905,4 @@ def run_server(host: str = "127.0.0.1", port: int = 8713, open_browser: bool = T
     except KeyboardInterrupt:
         print("\nCerrando Master League+...")
         srv.shutdown()
+        membridge.restore_on_app_exit()

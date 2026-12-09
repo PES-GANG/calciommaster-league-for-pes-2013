@@ -1,0 +1,428 @@
+"""Clean-session manager & Win32 memory bridge for PES 2013 (v1.04, 32-bit x86).
+
+Handles:
+1. Safe automatic restore of EDIT.bin whenever pes2013.exe closes, Master League+ closes,
+   or after an unexpected crash (crash-recovery on next launch).
+2. ReadProcessMemory / VirtualQueryEx scanner and live match-result reader for pes2013.exe.
+"""
+
+from __future__ import annotations
+
+import atexit
+import ctypes
+import ctypes.wintypes as wt
+import json
+import os
+import shutil
+import struct
+import threading
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from .db import DATA_DIR, ensure_dirs
+from .pes13_io import is_pes2013_running
+
+SESSION_META_PATH = os.path.join(DATA_DIR, "active_session.json")
+
+# ------------------------------------------------------------------ Clean Session Auto-Restore
+
+_session_lock = threading.Lock()
+_watcher_thread: Optional[threading.Thread] = None
+_on_session_restored_cb: Optional[Callable[[Dict[str, Any]], None]] = None
+_last_captured_match: Optional[Dict[str, Any]] = None
+
+# ------------------------------------------------------------------ Verified PES 2013 v1.04 (RELOADED / CPL) static RAM offsets
+# Mapped live on 2026-12-08 against D:\PES Chilean Premier League\pes2013.exe (v1.04)
+ADDR_HOME_TEAM_ID = 0x015DFF8C     # u32: Home club ID (matches EDIT.bin team_id)
+ADDR_AWAY_TEAM_ID = 0x015DFF90     # u32: Away club ID
+ADDR_HOME_STATS = 0x01A25220       # Team match stats block (stride 0x33C to Away)
+ADDR_AWAY_STATS = 0x01A2555C
+TEAM_STATS_STRIDE = 0x33C
+OFF_TEAM_GOALS = 0x00              # u32
+OFF_TEAM_SOT = 0x08                # u16 (shots on target)
+OFF_TEAM_SHOTS = 0x0E              # u16 (total shots)
+OFF_TEAM_POSS_TICKS = 0x20         # u32 (possession ticks)
+OFF_PLAYER_ARRAY = 0x24            # 18 player slots, stride 0x2C (44 B), indexed by squad slot 0..17
+PLAYER_STAT_STRIDE = 0x2C
+OFF_PL_GOALS = 0x00                # u16
+OFF_PL_SOT = 0x08                  # u16
+OFF_PL_ASSISTS = 0x0C              # u16
+OFF_PL_SHOTS = 0x0E                # u16
+ADDR_RECENT_GOAL_MINS = 0x016F0BF0 # 4 x u8 (newest-first, 0xFF = empty)
+ADDR_RECENT_GOAL_PIDS = 0x016F0BF4 # 2 x u16 (newest-first player IDs)
+
+
+def session_backup_path(edit_path: str) -> str:
+    return edit_path + ".mlplus-session-bak"
+
+
+def load_active_session() -> Optional[Dict[str, Any]]:
+    if not os.path.isfile(SESSION_META_PATH):
+        return None
+    try:
+        with open(SESSION_META_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def begin_clean_session(edit_path: str, career_id: str, fixture_id: Optional[int] = None, auto_restore: bool = True) -> Dict[str, Any]:
+    """Snapshots the user's real EDIT.bin before Master League+ writes career changes.
+
+    If a session is already active for the same EDIT.bin, preserves the existing pre-session snapshot
+    so the original user EDIT.bin is never overwritten by an intermediate career sync.
+    """
+    ensure_dirs()
+    with _session_lock:
+        existing = load_active_session()
+        bak_path = session_backup_path(edit_path)
+        if not existing or existing.get("edit_path") != edit_path or not os.path.isfile(bak_path):
+            if os.path.isfile(edit_path):
+                shutil.copy2(edit_path, bak_path)
+        info = {
+            "edit_path": edit_path,
+            "backup_path": bak_path,
+            "career_id": career_id,
+            "fixture_id": fixture_id,
+            "auto_restore": bool(auto_restore),
+            "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "pes_seen_running": is_pes2013_running(),
+        }
+        with open(SESSION_META_PATH, "w", encoding="utf-8") as f:
+            json.dump(info, f, indent=2, ensure_ascii=False)
+        _ensure_watcher_started()
+        return info
+
+
+def restore_session(reason: str = "manual") -> Tuple[bool, str]:
+    """Restores EDIT.bin from the active session snapshot and clears session state."""
+    with _session_lock:
+        info = load_active_session()
+        if not info:
+            return False, "No hay sesión temporal activa que restaurar."
+        edit_path = info.get("edit_path", "")
+        bak_path = info.get("backup_path", "")
+        restored = False
+        msg = ""
+        if bak_path and os.path.isfile(bak_path) and edit_path:
+            try:
+                shutil.copy2(bak_path, edit_path)
+                os.remove(bak_path)
+                restored = True
+                msg = f"EDIT.bin restaurado automáticamente ({reason})."
+            except Exception as e:
+                return False, f"No se pudo restaurar EDIT.bin: {e}"
+        else:
+            msg = "Respaldo de sesión no encontrado; sesión limpiada."
+
+        try:
+            if os.path.isfile(SESSION_META_PATH):
+                os.remove(SESSION_META_PATH)
+        except OSError:
+            pass
+
+        if restored and _on_session_restored_cb:
+            try:
+                _on_session_restored_cb({**info, "reason": reason, "restored_at": time.strftime("%Y-%m-%d %H:%M:%S")})
+            except Exception:
+                pass
+        return restored, msg
+
+
+def recover_stale_session_on_startup() -> Optional[str]:
+    """If Master League+ or the PC closed unexpectedly while EDIT.bin was swapped, restore it immediately."""
+    info = load_active_session()
+    if not info:
+        return None
+    if not info.get("auto_restore", True):
+        return None
+    if is_pes2013_running():
+        _ensure_watcher_started()
+        return None
+    ok, msg = restore_session(reason="recuperación al iniciar")
+    return msg if ok else None
+
+
+def _watch_pes_loop() -> None:
+    global _last_captured_match
+    while True:
+        time.sleep(2.0)
+        running = is_pes2013_running()
+        if running:
+            snap = read_live_match_raw()
+            if snap and snap.get("in_match"):
+                _last_captured_match = snap
+
+        info = load_active_session()
+        if not info or not info.get("auto_restore", True):
+            continue
+        if running and not info.get("pes_seen_running"):
+            with _session_lock:
+                cur = load_active_session()
+                if cur:
+                    cur["pes_seen_running"] = True
+                    with open(SESSION_META_PATH, "w", encoding="utf-8") as f:
+                        json.dump(cur, f, indent=2, ensure_ascii=False)
+        elif not running and info.get("pes_seen_running"):
+            # PES 2013 just closed -> wait 1s for file handles to release, then restore EDIT.bin!
+            time.sleep(1.0)
+            if not is_pes2013_running():
+                restore_session(reason="cierre de pes2013.exe")
+
+
+def _ensure_watcher_started() -> None:
+    global _watcher_thread
+    if _watcher_thread is not None and _watcher_thread.is_alive():
+        return
+    _watcher_thread = threading.Thread(target=_watch_pes_loop, name="mlplus-session-watcher", daemon=True)
+    _watcher_thread.start()
+
+
+def restore_on_app_exit() -> None:
+    info = load_active_session()
+    if info and info.get("auto_restore", True):
+        restore_session(reason="cierre de Master League+")
+
+
+atexit.register(restore_on_app_exit)
+
+
+# ------------------------------------------------------------------ Win32 Memory Access (Read/Scan pes2013.exe)
+
+PROCESS_VM_READ = 0x0010
+PROCESS_VM_WRITE = 0x0020
+PROCESS_VM_OPERATION = 0x0008
+PROCESS_QUERY_INFORMATION = 0x0400
+
+TH32CS_SNAPPROCESS = 0x00000002
+MEM_COMMIT = 0x1000
+PAGE_NOACCESS = 0x01
+PAGE_GUARD = 0x100
+
+
+class PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wt.DWORD),
+        ("cntUsage", wt.DWORD),
+        ("th32ProcessID", wt.DWORD),
+        ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+        ("th32ModuleID", wt.DWORD),
+        ("cntThreads", wt.DWORD),
+        ("th32ParentProcessID", wt.DWORD),
+        ("pcPriClassBase", ctypes.c_long),
+        ("dwFlags", wt.DWORD),
+        ("szExeFile", wt.WCHAR * 260),
+    ]
+
+
+class MEMORY_BASIC_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("BaseAddress", ctypes.c_void_p),
+        ("AllocationBase", ctypes.c_void_p),
+        ("AllocationProtect", wt.DWORD),
+        ("PartitionId", wt.WORD),
+        ("RegionSize", ctypes.c_size_t),
+        ("State", wt.DWORD),
+        ("Protect", wt.DWORD),
+        ("Type", wt.DWORD),
+    ]
+
+
+_k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+_k32.OpenProcess.restype = wt.HANDLE
+_k32.CloseHandle.argtypes = [wt.HANDLE]
+_k32.CloseHandle.restype = wt.BOOL
+_k32.ReadProcessMemory.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+_k32.ReadProcessMemory.restype = wt.BOOL
+_k32.VirtualQueryEx.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.POINTER(MEMORY_BASIC_INFORMATION), ctypes.c_size_t]
+_k32.VirtualQueryEx.restype = ctypes.c_size_t
+_k32.CreateToolhelp32Snapshot.argtypes = [wt.DWORD, wt.DWORD]
+_k32.CreateToolhelp32Snapshot.restype = wt.HANDLE
+_k32.Process32FirstW.argtypes = [wt.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+_k32.Process32FirstW.restype = wt.BOOL
+_k32.Process32NextW.argtypes = [wt.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+_k32.Process32NextW.restype = wt.BOOL
+
+
+def find_pes2013_pid() -> Optional[int]:
+    snap = _k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snap or snap == wt.HANDLE(-1).value:
+        return None
+    try:
+        pe = PROCESSENTRY32W()
+        pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        if not _k32.Process32FirstW(snap, ctypes.byref(pe)):
+            return None
+        while True:
+            if pe.szExeFile.lower() == "pes2013.exe":
+                return int(pe.th32ProcessID)
+            if not _k32.Process32NextW(snap, ctypes.byref(pe)):
+                break
+        return None
+    finally:
+        _k32.CloseHandle(snap)
+
+
+class Pes13Memory:
+    """Safe read-only (or optional read/write) handle to a running pes2013.exe (32-bit) process."""
+
+    def __init__(self, pid: int, writable: bool = False):
+        self.pid = pid
+        access = PROCESS_VM_READ | PROCESS_QUERY_INFORMATION
+        if writable:
+            access |= PROCESS_VM_WRITE | PROCESS_VM_OPERATION
+        self.handle = _k32.OpenProcess(access, False, pid)
+        if not self.handle:
+            raise OSError(f"No se pudo abrir pes2013.exe (PID {pid}), error Win32={ctypes.get_last_error()}")
+
+    def close(self) -> None:
+        if self.handle:
+            _k32.CloseHandle(self.handle)
+            self.handle = None
+
+    def __enter__(self) -> "Pes13Memory":
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        self.close()
+
+    def read_bytes(self, addr: int, size: int) -> Optional[bytes]:
+        buf = ctypes.create_string_buffer(size)
+        nread = ctypes.c_size_t(0)
+        ok = _k32.ReadProcessMemory(self.handle, ctypes.c_void_p(addr), buf, size, ctypes.byref(nread))
+        if not ok or nread.value == 0:
+            return None
+        return buf.raw[:nread.value]
+
+    def read_u16(self, addr: int) -> Optional[int]:
+        b = self.read_bytes(addr, 2)
+        return struct.unpack("<H", b)[0] if b and len(b) == 2 else None
+
+    def read_u32(self, addr: int) -> Optional[int]:
+        b = self.read_bytes(addr, 4)
+        return struct.unpack("<I", b)[0] if b and len(b) == 4 else None
+
+    def iter_readable_regions(self, min_addr: int = 0x00400000, max_addr: int = 0x7FFF0000):
+        mbi = MEMORY_BASIC_INFORMATION()
+        addr = min_addr
+        while addr < max_addr:
+            res = _k32.VirtualQueryEx(self.handle, ctypes.c_void_p(addr), ctypes.byref(mbi), ctypes.sizeof(mbi))
+            if not res:
+                break
+            base = mbi.BaseAddress or addr
+            size = mbi.RegionSize
+            if size == 0:
+                break
+            if (
+                mbi.State == MEM_COMMIT
+                and not (mbi.Protect & PAGE_NOACCESS)
+                and not (mbi.Protect & PAGE_GUARD)
+                and size <= 64 * 1024 * 1024
+            ):
+                yield base, size
+            addr = base + size
+
+    def scan_pattern(self, pattern: bytes, min_addr: int = 0x00400000, max_addr: int = 0x7FFF0000, limit: int = 50) -> List[int]:
+        hits: List[int] = []
+        for base, size in self.iter_readable_regions(min_addr, max_addr):
+            data = self.read_bytes(base, size)
+            if not data:
+                continue
+            pos = 0
+            while True:
+                idx = data.find(pattern, pos)
+                if idx == -1:
+                    break
+                hits.append(base + idx)
+                if len(hits) >= limit:
+                    return hits
+                pos = idx + 1
+        return hits
+
+
+def read_live_match_raw() -> Optional[Dict[str, Any]]:
+    """Reads live match teams, score, shots, possession, and per-slot goals/assists from pes2013.exe v1.04 RAM."""
+    pid = find_pes2013_pid()
+    if not pid:
+        return None
+    try:
+        with Pes13Memory(pid, writable=False) as mem:
+            h_tid = mem.read_u32(ADDR_HOME_TEAM_ID) or 0
+            a_tid = mem.read_u32(ADDR_AWAY_TEAM_ID) or 0
+            h_goals = mem.read_u32(ADDR_HOME_STATS + OFF_TEAM_GOALS)
+            a_goals = mem.read_u32(ADDR_AWAY_STATS + OFF_TEAM_GOALS)
+            h_sot = mem.read_u16(ADDR_HOME_STATS + OFF_TEAM_SOT) or 0
+            a_sot = mem.read_u16(ADDR_AWAY_STATS + OFF_TEAM_SOT) or 0
+            h_shots = mem.read_u16(ADDR_HOME_STATS + OFF_TEAM_SHOTS) or 0
+            a_shots = mem.read_u16(ADDR_AWAY_STATS + OFF_TEAM_SHOTS) or 0
+            h_poss_t = mem.read_u32(ADDR_HOME_STATS + OFF_TEAM_POSS_TICKS) or 0
+            a_poss_t = mem.read_u32(ADDR_AWAY_STATS + OFF_TEAM_POSS_TICKS) or 0
+
+            if h_goals is None or a_goals is None or h_goals > 30 or a_goals > 30:
+                return None
+
+            tot_t = h_poss_t + a_poss_t
+            in_match = (h_tid > 0 and a_tid > 0 and (tot_t > 0 or h_goals > 0 or a_goals > 0 or h_shots > 0 or a_shots > 0))
+            h_poss = int(round(100.0 * h_poss_t / tot_t)) if tot_t > 0 else 50
+
+            # Per-slot goals & assists (slots 0..17)
+            home_slots = []
+            away_slots = []
+            for side_base, target_list in ((ADDR_HOME_STATS, home_slots), (ADDR_AWAY_STATS, away_slots)):
+                for slot in range(18):
+                    rec = mem.read_bytes(side_base + OFF_PLAYER_ARRAY + slot * PLAYER_STAT_STRIDE, 0x14)
+                    if not rec or len(rec) < 0x10:
+                        continue
+                    g = struct.unpack_from("<H", rec, OFF_PL_GOALS)[0]
+                    ast = struct.unpack_from("<H", rec, OFF_PL_ASSISTS)[0]
+                    sh = struct.unpack_from("<H", rec, OFF_PL_SHOTS)[0]
+                    if (g > 0 and g < 20) or (ast > 0 and ast < 20):
+                        target_list.append({"slot": slot, "goals": g, "assists": ast, "shots": sh})
+
+            # Recent goal minutes & player IDs (0x016F0BF0)
+            recent_goals = []
+            mins_b = mem.read_bytes(ADDR_RECENT_GOAL_MINS, 4) or b""
+            pids_b = mem.read_bytes(ADDR_RECENT_GOAL_PIDS, 4) or b""
+            if len(mins_b) == 4 and len(pids_b) == 4:
+                p0, p1 = struct.unpack("<HH", pids_b)
+                for m_val, pid_val in ((mins_b[0], p0), (mins_b[1], p1)):
+                    if m_val != 0xFF and 1 <= m_val <= 130 and pid_val > 0:
+                        recent_goals.append({"minute": int(m_val), "player_id": int(pid_val)})
+
+            return {
+                "live": True,
+                "in_match": in_match,
+                "home_team_id": h_tid,
+                "away_team_id": a_tid,
+                "home_goals": int(h_goals),
+                "away_goals": int(a_goals),
+                "home_shots": int(h_shots),
+                "away_shots": int(a_shots),
+                "home_sot": int(h_sot),
+                "away_sot": int(a_sot),
+                "home_possession": h_poss,
+                "home_slots": home_slots,
+                "away_slots": away_slots,
+                "recent_goals": recent_goals,
+                "captured_at": time.strftime("%H:%M:%S"),
+            }
+    except Exception:
+        return None
+
+
+def get_live_or_captured_match() -> Optional[Dict[str, Any]]:
+    """Returns live match data if pes2013.exe is in a match, otherwise the last captured match snapshot."""
+    global _last_captured_match
+    live = read_live_match_raw()
+    if live and live.get("in_match"):
+        _last_captured_match = live
+        return live
+    if _last_captured_match:
+        return {**_last_captured_match, "live": False}
+    return None
+
+
+def clear_captured_match() -> None:
+    global _last_captured_match
+    _last_captured_match = None

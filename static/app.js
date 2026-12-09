@@ -467,6 +467,7 @@ async function renderDashboard() {
         <div class="match-hero-actions">
           <button class="btn btn-primary btn-lg" onclick="syncAndLaunchMatch(${nf.id})">🎮 Preparar EDIT.bin y Jugar en PES 2013</button>
           <button class="btn btn-secondary btn-lg" onclick="openRecordMatchModal(${nf.id})">📝 Registrar Resultado</button>
+          ${m.live_match && m.live_match.in_match ? `<button class="btn btn-gold btn-lg" onclick="openRecordMatchModal(${nf.id}, true)">📡 Importar de PES 2013 (${m.live_match.home_goals}-${m.live_match.away_goals})</button>` : ""}
           <button class="btn btn-ghost" onclick="simulateMatchAction(${nf.id})">⚡ Simular Partido</button>
         </div>
       </div>`;
@@ -1238,7 +1239,8 @@ async function renderBridge() {
           </div>
           <div><span class="muted">Proceso pes2013.exe:</span> <span class="pill ${m.pes2013_running ? "pill-green" : "pill-muted"}">${m.pes2013_running ? "● En ejecución" : "Cerrado"}</span></div>
           <div><span class="muted">Última sincronización:</span> <strong>${esc(m.last_sync_at || "Nunca")}</strong></div>
-          <div><span class="muted">Respaldo original intacto:</span> <span class="pill ${m.backup_exists ? "pill-green" : "pill-gold"}">${m.backup_exists ? "✓ EDIT.bin.pes13manager-original protegido" : "Se creará automáticamente en el primer sync"}</span></div>
+          <div><span class="muted">Sesión temporal de EDIT.bin:</span> <span class="pill ${m.session_active ? "pill-gold" : "pill-green"}">${m.session_active ? "● Activa (se restaurará automáticamente al cerrar PES 2013 o Master League+)" : "✓ Original intacto en disco"}</span></div>
+          <div><span class="muted">Respaldo permanente:</span> <span class="pill ${m.backup_exists ? "pill-green" : "pill-gold"}">${m.backup_exists ? "✓ EDIT.bin.pes13manager-original protegido" : "Se creará automáticamente en el primer sync"}</span></div>
         </div>
 
         <div style="display:flex;flex-wrap:wrap;gap:10px;">
@@ -1400,7 +1402,7 @@ async function nextSeasonAction() {
 // Record Match Modal
 let _recModalData = null;
 
-async function openRecordMatchModal(fixtureId) {
+async function openRecordMatchModal(fixtureId, autoImportPes = false) {
   try {
     const data = await api(`/api/careers/${state.careerId}/fixture/${fixtureId}`);
     _recModalData = data;
@@ -1410,7 +1412,10 @@ async function openRecordMatchModal(fixtureId) {
     openModal(`
       <div class="modal-head">
         <h3>Registrar Resultado · ${esc(f.comp_name)} (${esc(f.round_label)})</h3>
-        <button class="btn btn-ghost btn-sm" onclick="closeModal()">✕</button>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button class="btn btn-gold btn-sm" onclick="importLivePesMatch(${f.id})">📡 Leer de PES 2013</button>
+          <button class="btn btn-ghost btn-sm" onclick="closeModal()">✕</button>
+        </div>
       </div>
 
       <div class="score-inputs">
@@ -1467,6 +1472,52 @@ async function openRecordMatchModal(fixtureId) {
       </div>
     `);
     onRecScoreChange();
+    if (autoImportPes) {
+      await importLivePesMatch(f.id);
+    }
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function importLivePesMatch(fixtureId) {
+  try {
+    const res = await api(`/api/careers/${state.careerId}/pes/live_match`);
+    if (!res.available) {
+      toast(res.message || "No se detectó un partido activo en PES 2013.", true);
+      return;
+    }
+    const f = _recModalData.fixture;
+    const swapped = (res.home_team_id === f.away_team_id && res.away_team_id === f.home_team_id);
+    const hg = swapped ? res.away_goals : res.home_goals;
+    const ag = swapped ? res.home_goals : res.away_goals;
+    const hs = swapped ? res.away_shots : res.home_shots;
+    const as_ = swapped ? res.home_shots : res.away_shots;
+    const hp = swapped ? (100 - res.home_possession) : res.home_possession;
+
+    document.getElementById("rec-hg").value = hg;
+    document.getElementById("rec-ag").value = ag;
+    document.getElementById("rec-hshots").value = hs;
+    document.getElementById("rec-ashots").value = as_;
+    document.getElementById("rec-hposs").value = hp;
+    onRecScoreChange();
+
+    const list = document.getElementById("rec-events-list");
+    list.innerHTML = "";
+    (res.events || []).forEach(ev => {
+      addRecEventRow(ev.event_type || "goal");
+      const row = list.lastElementChild;
+      row.querySelector(".ev-min").value = ev.minute || 45;
+      row.querySelector(".ev-team").value = String(ev.team_id);
+      populateEventPlayers(row.querySelector(".ev-team"));
+      row.querySelector(".ev-player").value = String(ev.player_id);
+      if (ev.assist_player_id) row.querySelector(".ev-assist").value = String(ev.assist_player_id);
+    });
+
+    const warn = (res.home_team_id !== f.home_team_id && !swapped)
+      ? ` (Aviso: en PES 2013 jugaban ${res.home_name} vs ${res.away_name})`
+      : "";
+    toast(`📡 Leído desde PES 2013: ${hg}-${ag}, tiros ${hs}-${as_}, posesión ${hp}%, ${(res.events || []).length} gol(es)${warn}`);
   } catch (e) {
     toast(e.message, true);
   }

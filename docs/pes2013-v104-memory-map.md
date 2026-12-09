@@ -1,0 +1,32 @@
+# Mapa de memoria verificado — `pes2013.exe` v1.04 (PC, RELOADED / CPL)
+
+Verificado en vivo el 8 dic 2026 mediante lectura `ReadProcessMemory` (solo lectura) durante un partido de Exhibición **CD Palestino (`2244`) vs Audax Italiano (`2240`)** (`0-0` → `1-0` → `2-0`).
+
+## Direcciones estáticas verificadas
+
+| Dirección | Tipo | Campo | Notas |
+|---|---|---|---|
+| `0x015DFF8C` | `u32` | `home_team_id` | ID del club local (coincide con `EDIT.bin`) |
+| `0x015DFF90` | `u32` | `away_team_id` | ID del club visitante |
+| `0x019E8240` | `ptr` | Configuración de partido (copia 1) | `+0x1E` `u16` local, `+0x20` `u16` visita |
+| `0x019E8244` | `ptr` | Configuración de partido (copia 2) | `+0x1E` `u16` local, `+0x20` `u16` visita |
+| `0x01A25220` | struct | Bloque de estadísticas **Local** | Stride `0x33C` (828 B) hasta Visitante |
+| `0x01A2555C` | struct | Bloque de estadísticas **Visitante** | Mismo layout que Local |
+| `0x016F0BF0` | `4 × u8` | Minutos de los últimos goles | Más reciente primero (`0xFF` = vacío) |
+| `0x016F0BF4` | `2 × u16` | Player IDs de los últimos goles | Más reciente primero (`EDIT.bin` `player_id`) |
+
+## Layout del bloque de estadísticas (`0x01A25220` / `0x01A2555C`)
+
+| Offset | Tipo | Campo |
+|---|---|---|
+| `+0x00` | `u32` | Goles |
+| `+0x08` | `u16` | Tiros al arco |
+| `+0x0E` | `u16` | Tiros totales |
+| `+0x20` | `u32` | Ticks de posesión (`% = round(100 * H / (H + A))`) |
+| `+0x24` | `18 × 0x2C` | Arreglo por jugador (índice = casillero del plantel `0..17`) |
+
+### Registro por jugador (44 bytes, stride `0x2C`)
+- `+0x00` (`u16`): Goles del jugador
+- `+0x08` (`u16`): Tiros al arco
+- `+0x0C` (`u16`): Asistencias
+- `+0x0E` (`u16`): Tiros totales
