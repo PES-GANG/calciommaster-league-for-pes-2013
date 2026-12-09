@@ -63,6 +63,9 @@ Verificado en vivo el 8 dic 2026 mediante lectura `ReadProcessMemory` (solo lect
 ## Corrección v0.1.11
 - `modo=2 pantalla=3` es la **selección de modo de Exhibición** (cursor en partido amistoso), no Opciones.
 
+## Corrección v0.1.12
+- Flujo real: `3/11` bandos → `3/15` selección de equipos → `3/18` **Pre-Partido** (estadio/pelota) → `1/1` partido. En `3/18` no se aprieta nada; las banderas pre-partido quedaron en 0.
+
 ## Teclas de menú (`settings.dat`) — v0.1.10
 - Confirmar en los menús es la acción **Cruz** del teclado (por defecto la tecla **X**), no Enter; con Enter el salto se quedaba en el título.
 - En `Documents\\KONAMI\\Pro Evolution Soccer 2013\\settings.dat`, tras el GUID `GUID_SysKeyboard` vienen entradas de 4 bytes `[0, DIK, eje, acción]`; acción `2` = Cruz, `8`/`9` = Start/Select.

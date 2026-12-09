@@ -666,7 +666,6 @@ def start_external_direct_match(
         last_state = (999, 999)
         state_entered = start_t
         last_key = 0.0
-        team_taps = 0
         title_taps = 0
         was_foreground = True
         last_flags = (0, 0)
@@ -692,8 +691,9 @@ def start_external_direct_match(
                                 if mem.write_bytes(obj + 0x1E, payload):
                                     injected = True
 
-                    if mode_group == 3 and screen_id == 18 and confirmed == int(home_id) and (pre1 != 0 or pre2 != 0):
-                        _log("Pre-Partido alcanzado")
+                    if mode_group == 3 and screen_id == 18:
+                        # Stadium / ball screen: any further confirm would kick off the match
+                        _log("Estado modo=3 pantalla=18: Pre-Partido alcanzado, no se aprieta nada más")
                         return
             except Exception as e:
                 _log(f"No se pudo leer la memoria: {e}")
@@ -745,14 +745,6 @@ def start_external_direct_match(
                         time.sleep(0.24)
                     _tap_dik(keys["cross"])
                     last_key = time.time()
-            elif mode_group == 3 and screen_id == 18:
-                if team_taps >= 12:
-                    _log("Límite de toques en selección de equipos")
-                    return
-                if (now - state_entered) >= 0.55 and (now - last_key) >= 0.70:
-                    _tap_dik(keys["cross"])
-                    team_taps += 1
-                    last_key = now
             elif mode_group in (1, 3):
                 if (now - state_entered) >= 0.60 and (now - last_key) >= 0.95:
                     _tap_dik(keys["cross"])
