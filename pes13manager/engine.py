@@ -115,7 +115,8 @@ def generate_round_robin(team_ids: List[int], two_legs: bool = True, seed: Optio
             t1, t2 = arr[i], arr[n - 1 - i]
             if t1 == 0 or t2 == 0:
                 continue
-            if (r + i) % 2 == 0:
+            # the fixed team alternates by round; every other pairing by table position
+            if (r if i == 0 else i) % 2 == 0:
                 round_matches.append((t1, t2))
             else:
                 round_matches.append((t2, t1))
@@ -125,7 +126,86 @@ def generate_round_robin(team_ids: List[int], two_legs: bool = True, seed: Optio
     if not two_legs:
         return first_leg
     second_leg = [[(away, home) for (home, away) in rnd] for rnd in first_leg]
-    return first_leg + second_leg
+    # start the return leg one round later so nobody plays three in a row at the turn
+    return first_leg + second_leg[1:] + second_leg[:1]
+
+
+def _venue_cost(timeline: List[bool]) -> int:
+    """Penalty for consecutive home (True) or away games: two in a row is mild, three or more is bad."""
+    cost, run = 0, 1
+    for prev, cur in zip(timeline, timeline[1:]):
+        run = run + 1 if cur == prev else 1
+        if run > 1:
+            cost += 1 if run == 2 else 20 * (run - 2)
+    return cost
+
+
+def rebalance_home_away(db: CareerDB) -> int:
+    """Repairs league calendars made by the old generator (half a season away, half at home).
+
+    Only unplayed matches change venue; pairings and rounds stay, and the two legs stay mirrored.
+    Runs once per season. Returns the number of matches whose venue changed.
+    """
+    season = int(db.get_meta("season", "1") or 1)
+    flag = f"venues_balanced_s{season}"
+    if db.get_meta(flag):
+        return 0
+    rows = db.conn.execute(
+        "SELECT id, comp_id, round_num, home_team_id, away_team_id, played FROM fixtures "
+        "WHERE season = ? AND comp_type = 'league' ORDER BY round_num, id",
+        (season,),
+    ).fetchall()
+    changed = 0
+    for comp in sorted({r["comp_id"] for r in rows}):
+        games = [dict(r) for r in rows if r["comp_id"] == comp]
+        pairs: Dict[frozenset, List[Dict[str, Any]]] = {}
+        by_team: Dict[int, List[Dict[str, Any]]] = {}
+        for g in games:
+            pairs.setdefault(frozenset((g["home_team_id"], g["away_team_id"])), []).append(g)
+            by_team.setdefault(g["home_team_id"], []).append(g)
+            by_team.setdefault(g["away_team_id"], []).append(g)
+
+        def cost(team: int) -> int:
+            return _venue_cost([g["home_team_id"] == team for g in by_team[team]])
+
+        def flip(legs: List[Dict[str, Any]]) -> None:
+            for g in legs:
+                g["home_team_id"], g["away_team_id"] = g["away_team_id"], g["home_team_id"]
+
+        if not any(cost(t) >= 60 for t in by_team):
+            continue  # already reasonable
+        original = {g["id"]: g["home_team_id"] for g in games}
+        free = [(tuple(k), v) for k, v in pairs.items() if len(k) == 2 and not any(g["played"] for g in v)]
+        if not free:
+            continue
+        rng = random.Random(season * 1000 + int(comp or 0))
+        costs = {t: cost(t) for t in by_team}
+        for step in range(60000):
+            picks = [rng.choice(free)]
+            if step % 2:
+                picks.append(rng.choice(free))
+                if picks[1] is picks[0]:
+                    continue
+            teams = {t for k, _ in picks for t in k}
+            before = sum(costs[t] for t in teams)
+            for _, legs in picks:
+                flip(legs)
+            after = {t: cost(t) for t in teams}
+            if sum(after.values()) <= before:
+                costs.update(after)
+            else:
+                for _, legs in picks:
+                    flip(legs)
+        for g in games:
+            if g["home_team_id"] != original[g["id"]]:
+                db.conn.execute(
+                    "UPDATE fixtures SET home_team_id = ?, away_team_id = ? WHERE id = ?",
+                    (g["home_team_id"], g["away_team_id"], g["id"]),
+                )
+                changed += 1
+    db.set_meta(flag, "1")
+    db.commit()
+    return changed
 
 
 def cup_round_label(num_teams: int) -> str:

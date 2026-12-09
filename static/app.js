@@ -358,6 +358,32 @@ function exitToLauncher() {
   loadLauncher();
 }
 
+// When PES 2013 is closed (or leaves the match), open the result already filled in
+let _autoPrompted = "";
+let _autoBusy = false;
+async function watchPesResult() {
+  const fx = state.dashboard?.next_fixture;
+  if (_autoBusy || !state.careerId || !fx) return;
+  if (!document.getElementById("modal-backdrop").classList.contains("hidden")) return;
+  _autoBusy = true;
+  try {
+    const res = await api(`/api/careers/${state.careerId}/pes/live_match`);
+    if (!res.available || (res.live && res.pes_running)) return;
+    const mine = [fx.home_team_id, fx.away_team_id];
+    if (!mine.includes(res.home_team_id) || !mine.includes(res.away_team_id)) return;
+    const key = `${fx.id}:${res.captured_at}`;
+    if (key === _autoPrompted) return;
+    _autoPrompted = key;
+    await openRecordMatchModal(fx.id, true);
+    toast("Datos del partido cargados desde PES 2013: revisa y guarda.");
+  } catch (e) {
+    /* PES closed or no data yet */
+  } finally {
+    _autoBusy = false;
+  }
+}
+setInterval(watchPesResult, 4000);
+
 async function refreshDashboard() {
   const data = await api(`/api/careers/${state.careerId}/dashboard`);
   state.dashboard = data;

@@ -23,6 +23,7 @@ from .db import DATA_DIR, ensure_dirs
 from .pes13_io import clear_kitserver_match_trigger, is_pes2013_running, option_bin_path_for
 
 SESSION_META_PATH = os.path.join(DATA_DIR, "active_session.json")
+LAST_MATCH_PATH = os.path.join(DATA_DIR, "last_match.json")  # survives closing the app
 
 # ------------------------------------------------------------------ Clean Session Auto-Restore
 
@@ -197,6 +198,17 @@ def recover_stale_session_on_startup() -> Optional[str]:
     return msg if ok else None
 
 
+def _keep_captured_match(snap: Dict[str, Any]) -> None:
+    global _last_captured_match
+    _last_captured_match = snap
+    try:
+        ensure_dirs()
+        with open(LAST_MATCH_PATH, "w", encoding="utf-8") as f:
+            json.dump(snap, f)
+    except OSError:
+        pass
+
+
 def _watch_pes_loop() -> None:
     global _last_captured_match
     while True:
@@ -205,7 +217,7 @@ def _watch_pes_loop() -> None:
         if running:
             snap = read_live_match_raw()
             if snap and snap.get("in_match"):
-                _last_captured_match = snap
+                _keep_captured_match(snap)
 
         info = load_active_session()
         if not info or not info.get("auto_restore", True):
@@ -519,8 +531,14 @@ def get_live_or_captured_match() -> Optional[Dict[str, Any]]:
     global _last_captured_match
     live = read_live_match_raw()
     if live and live.get("in_match"):
-        _last_captured_match = live
+        _keep_captured_match(live)
         return live
+    if not _last_captured_match and os.path.isfile(LAST_MATCH_PATH):
+        try:
+            with open(LAST_MATCH_PATH, "r", encoding="utf-8") as f:
+                _last_captured_match = json.load(f)
+        except (OSError, ValueError):
+            pass
     if _last_captured_match:
         return {**_last_captured_match, "live": False}
     return None
@@ -529,6 +547,10 @@ def get_live_or_captured_match() -> Optional[Dict[str, Any]]:
 def clear_captured_match() -> None:
     global _last_captured_match
     _last_captured_match = None
+    try:
+        os.remove(LAST_MATCH_PATH)
+    except OSError:
+        pass
 
 
 # ------------------------------------------------------------------ Option A: External Direct Match (for users WITHOUT Kitserver)

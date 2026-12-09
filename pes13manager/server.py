@@ -334,6 +334,7 @@ class ManagerHandler(BaseHTTPRequestHandler):
         features = db.get_features()
 
         if sub == "dashboard":
+            engine.rebalance_home_away(db)
             divs = db.get_divisions()
             user_team = db.get_team(user_tid) if user_tid else None
             user_div_id = user_team["division_id"] if user_team and user_team["division_id"] > 0 else (divs[0]["id"] if divs else 1)
@@ -607,6 +608,7 @@ class ManagerHandler(BaseHTTPRequestHandler):
                 return
             h_tid = snap["home_team_id"]
             a_tid = snap["away_team_id"]
+            pes_running = membridge.is_pes2013_running()
             ht = db.get_team(h_tid)
             at = db.get_team(a_tid)
             h_sq = db.get_squad(h_tid) if ht else []
@@ -663,7 +665,7 @@ class ManagerHandler(BaseHTTPRequestHandler):
                         })
             events.sort(key=lambda e: e["minute"])
             self._send_json({
-                "available": True,
+                "available": True, "pes_running": pes_running, 
                 "live": snap.get("live", False),
                 "captured_at": snap.get("captured_at", ""),
                 "home_team_id": h_tid,
