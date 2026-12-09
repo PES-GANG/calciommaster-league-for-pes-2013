@@ -53,8 +53,11 @@ def run_tests() -> None:
 
         cdb = dbmod.CareerDB(dbmod.career_db_path(cid))
         try:
-            # Tactics & auto-pick XI
+            # Tactics & auto-pick XI + full PES-13-EDITOR fields (arrows, emphasis, marking, takers, sliders)
             engine.apply_formation_preset(cdb, primera.team_ids[0], "4-3-3")
+            engine.update_formation_slot(cdb, primera.team_ids[0], 9, depth=44, width=52, pos_name="CF", arrows=0x10, emphasis=2, marking=3)
+            engine.update_team_strategy(cdb, primera.team_ids[0], [75, 65, 50, 80, 70, 60, 55])
+            engine.update_team_takers(cdb, primera.team_ids[0], [9, 8, 7, 7, 9, 8, 2])
             sq = engine.auto_pick_xi(cdb, primera.team_ids[0])
             assert len(sq) >= 11
             engine.swap_squad_players(cdb, primera.team_ids[0], sq[1]["player_id"], sq[11]["player_id"])
@@ -83,9 +86,13 @@ def run_tests() -> None:
             assert sync_res["session_active"] is True
             eb2 = pes13_io.EditBin(tmp_edit)
             assert len(eb2.pidx) == len(eb.pidx)
-            # Confirm transferred player is now in the user team's squad in EDIT.bin!
+            # Confirm transferred player & full tactics (arrows, emphasis, marking, sliders, takers) are in EDIT.bin!
             synced_sq_ids = {pid for pid, _ in eb2.squad(eb2.teams[primera.team_ids[0]])}
             assert target["player_id"] in synced_sq_ids, "Fichaje no reflejado en EDIT.bin"
+            f_synced = eb2.formation(eb2.teams[primera.team_ids[0]])
+            assert f_synced[9][3] == 0x10 and f_synced[9][4] == 2 and f_synced[9][5] == 3, f"Táctica slot 9 no coincidió: {f_synced[9]}"
+            assert eb2.strategy(eb2.teams[primera.team_ids[0]]) == [75, 65, 50, 80, 70, 60, 55], "Estrategia no coincidió"
+            assert eb2.takers(eb2.teams[primera.team_ids[0]]) == [9, 8, 7, 7, 9, 8, 2], "Lanzadores/Capitán no coincidieron"
             # Verify automatic session restore puts the exact original bytes back!
             ok_rest, msg_rest = membridge.restore_session(reason="test")
             assert ok_rest, msg_rest

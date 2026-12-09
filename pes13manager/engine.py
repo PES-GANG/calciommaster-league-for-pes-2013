@@ -18,6 +18,9 @@ from .pes13_io import (
     ROLE_TO_POS,
     SLOTS,
     EditBin,
+    formation_shape,
+    role_for_position,
+    update_role_lane,
 )
 
 # ------------------------------------------------------------------ Valuation & Helpers
@@ -551,30 +554,104 @@ def swap_squad_players(db: CareerDB, team_id: int, player_a_id: int, player_b_id
     db.conn.execute("UPDATE players SET squad_slot = ? WHERE player_id = ?", (pa["squad_slot"], player_b_id))
 
 
+def _normalize_formation(raw_slots: List[Any]) -> List[List[int]]:
+    """Normalizes any 3-tuple or 6-tuple formation list to 11 [role, depth, width, arrows, emphasis, marking]."""
+    if not raw_slots or len(raw_slots) < 11:
+        raw_slots = FORMATION_PRESETS["4-4-2"]
+    out: List[List[int]] = []
+    for i in range(11):
+        s = raw_slots[i]
+        role = int(s[0])
+        depth = int(s[1])
+        width = int(s[2])
+        arrows = int(s[3]) if len(s) >= 4 else 0
+        emph = int(s[4]) if len(s) >= 5 else (0 if role in (0, 1, 2, 3, 4, 7, 10, 12, 14) else (2 if role >= 29 else 1))
+        mark = int(s[5]) if len(s) >= 6 else 255
+        out.append([role, depth, width, arrows, emph, mark])
+    return out
+
+
 def apply_formation_preset(db: CareerDB, team_id: int, preset_name: str) -> None:
     if preset_name not in FORMATION_PRESETS:
         raise ValueError(f"Formación desconocida: {preset_name}")
-    slots = FORMATION_PRESETS[preset_name]
+    slots = _normalize_formation(FORMATION_PRESETS[preset_name])
     db.conn.execute(
         "UPDATE teams SET formation_name = ?, formation_json = ? WHERE team_id = ?",
         (preset_name, json.dumps(slots), team_id),
     )
 
 
-def update_formation_slot(db: CareerDB, team_id: int, slot_index: int, depth: int, width: int, role: Optional[int] = None) -> None:
+def update_formation_slot(
+    db: CareerDB,
+    team_id: int,
+    slot_index: int,
+    depth: Optional[int] = None,
+    width: Optional[int] = None,
+    pos_name: Optional[str] = None,
+    arrows: Optional[int] = None,
+    emphasis: Optional[int] = None,
+    marking: Optional[int] = None,
+) -> List[List[int]]:
     team = db.get_team(team_id)
     if not team:
         raise ValueError("Equipo no encontrado")
-    slots = json.loads(team["formation_json"] or "[]")
-    if len(slots) < 11:
-        slots = [list(x) for x in FORMATION_PRESETS["4-4-2"]]
-    if 1 <= slot_index <= 10:
-        r = int(role) if role is not None else slots[slot_index][0]
-        slots[slot_index] = [r, max(6, min(46, int(depth))), max(8, min(92, int(width)))]
-        db.conn.execute(
-            "UPDATE teams SET formation_name = 'Personalizada', formation_json = ? WHERE team_id = ?",
-            (json.dumps(slots), team_id),
-        )
+    slots = _normalize_formation(json.loads(team["formation_json"] or "[]"))
+    if not (0 <= slot_index <= 10):
+        raise ValueError("Casillero fuera de rango (0..10)")
+
+    cur = list(slots[slot_index])
+    if slot_index >= 1:
+        if depth is not None:
+            cur[1] = max(3, min(48, int(depth)))
+        if width is not None:
+            cur[2] = max(4, min(96, int(width)))
+        if pos_name is not None and pos_name != "GK":
+            cur[0] = role_for_position(pos_name, cur[2])
+        elif width is not None:
+            cur[0] = update_role_lane(cur[0], cur[2])
+    if arrows is not None:
+        cur[3] = int(arrows) & 0xFF
+    if emphasis is not None:
+        cur[4] = max(0, min(2, int(emphasis)))
+    if marking is not None:
+        m = int(marking)
+        cur[5] = m if (0 <= m <= 10) else 255
+
+    slots[slot_index] = cur
+    shape = formation_shape(slots)
+    db.conn.execute(
+        "UPDATE teams SET formation_name = ?, formation_json = ? WHERE team_id = ?",
+        (shape, json.dumps(slots), team_id),
+    )
+    return slots
+
+
+def update_team_strategy(db: CareerDB, team_id: int, sliders: List[int]) -> List[int]:
+    if len(sliders) < 7:
+        raise ValueError("Se requieren 7 valores de estrategia (0..100)")
+    clean = [max(0, min(100, int(v))) for v in sliders[:7]]
+    db.conn.execute("UPDATE teams SET strategy_json = ? WHERE team_id = ?", (json.dumps(clean), team_id))
+    return clean
+
+
+def update_team_takers(db: CareerDB, team_id: int, takers: List[int]) -> List[int]:
+    if len(takers) < 7:
+        raise ValueError("Se requieren 7 lanzadores/capitán (0..31)")
+    clean = [max(0, min(31, int(v))) for v in takers[:7]]
+    db.conn.execute("UPDATE teams SET takers_json = ? WHERE team_id = ?", (json.dumps(clean), team_id))
+    return clean
+
+
+def copy_tactics_from_team(db: CareerDB, dest_team_id: int, src_team_id: int) -> None:
+    src = db.get_team(src_team_id)
+    if not src:
+        raise ValueError("Equipo origen no encontrado")
+    slots = _normalize_formation(json.loads(src["formation_json"] or "[]"))
+    shape = formation_shape(slots)
+    db.conn.execute(
+        "UPDATE teams SET formation_name = ?, formation_json = ?, strategy_json = ? WHERE team_id = ?",
+        (shape, json.dumps(slots), src["strategy_json"], dest_team_id),
+    )
 
 
 # ------------------------------------------------------------------ Match Simulation & Recording
@@ -1912,9 +1989,9 @@ def sync_to_editbin(db: CareerDB, fixture_id: Optional[int] = None, auto_restore
             continue
         eb.set_squad(pes_team, squads_to_write.get(tid, []))
         try:
-            form_slots = json.loads(t["formation_json"] or "[]")
+            form_slots = _normalize_formation(json.loads(t["formation_json"] or "[]"))
             if len(form_slots) == 11:
-                eb.set_formation(pes_team, [(int(x[0]), int(x[1]), int(x[2])) for x in form_slots])
+                eb.set_formation(pes_team, [tuple(int(v) for v in x) for x in form_slots])
             strat = json.loads(t["strategy_json"] or "[]")
             if len(strat) == 7:
                 eb.set_strategy(pes_team, [int(x) for x in strat])

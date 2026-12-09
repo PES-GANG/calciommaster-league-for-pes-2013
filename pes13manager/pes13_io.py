@@ -111,6 +111,67 @@ ROLE_TO_POS = {
     36: "CF", 37: "CF", 38: "CF", 40: "CF",
 }
 
+def role_for_position(pos_name: str, width: int) -> int:
+    """Computes PES 2013 role code for a position name and pitch width (left/centre/right lane)."""
+    lane = 0 if width < 45 else (1 if width <= 58 else 2)
+    if pos_name == "GK":
+        return 0
+    if pos_name == "CWP":
+        return 4
+    if pos_name == "CB":
+        return (1, 3, 7)[lane]
+    if pos_name == "LB":
+        return 8
+    if pos_name == "RB":
+        return 9
+    if pos_name == "DMF":
+        return 10 + 2 * lane
+    if pos_name == "CMF":
+        return 17 + 2 * lane
+    if pos_name == "LMF":
+        return 22
+    if pos_name == "RMF":
+        return 23
+    if pos_name == "AMF":
+        return 24 + 2 * lane
+    if pos_name == "LWF":
+        return 29
+    if pos_name == "RWF":
+        return 30
+    if pos_name == "SS":
+        return 31 + 2 * lane
+    return 36 + 2 * lane  # CF
+
+
+_LANE_CODES = {1, 3, 7, 10, 12, 14, 17, 19, 21, 24, 26, 28, 31, 33, 35, 36, 38, 40}
+
+
+def update_role_lane(role_code: int, width: int) -> int:
+    if role_code == 0 or role_code not in _LANE_CODES:
+        return role_code
+    pos = ROLE_TO_POS.get(role_code, "CMF")
+    return role_for_position(pos, width)
+
+
+def formation_shape(slots11: List[Tuple[int, ...]]) -> str:
+    """Computes '4-4-2' style shape string from the 10 outfield role codes."""
+    lines = [0, 0, 0, 0, 0]
+    for s in slots11[1:11]:
+        pos = ROLE_TO_POS.get(int(s[0]), "CMF")
+        if pos in ("CWP", "CB", "LB", "RB"):
+            lines[0] += 1
+        elif pos == "DMF":
+            lines[1] += 1
+        elif pos in ("CMF", "LMF", "RMF"):
+            lines[2] += 1
+        elif pos == "AMF":
+            lines[3] += 1
+        else:
+            lines[4] += 1
+    parts = [str(x) for x in lines if x > 0]
+    return "-".join(parts) if parts else "4-4-2"
+
+
 POS_TO_DEFAULT_ROLE = {
     "GK": 0, "CWP": 4, "CB": 3, "LB": 8, "RB": 9,
     "DMF": 12, "CMF": 19, "LMF": 22, "RMF": 23,
@@ -443,31 +504,41 @@ class EditBin:
     def tadr(self, team: PesTeam) -> int:
         return T_OFF + team.t_idx * T_REC
 
-    def formation(self, team: PesTeam) -> List[Tuple[int, int, int]]:
-        """Returns 11 (role, depth, width) tuples from formation copy 1."""
+    def formation(self, team: PesTeam) -> List[Tuple[int, int, int, int, int, int]]:
+        """Returns 11 (role, depth, width, arrows, emphasis, marking) tuples from formation copy 1."""
         if team.t_idx is None:
-            return list(FORMATION_PRESETS["4-4-2"])
+            return [(r, d, w, 0, 1, 255) for (r, d, w) in FORMATION_PRESETS["4-4-2"]]
         a = self.tadr(team) + FORM_OFF
         roles = list(self.data[a + 24:a + 35])
+        arrows = list(self.data[a + 35:a + 46])
+        emphasis = list(self.data[a + 46:a + 57])
+        marking = list(self.data[a + 79:a + 90])
         coords = [(4, 50)]
         for i in range(10):
             depth = self.data[a + 4 + i * 2]
             width = self.data[a + 4 + i * 2 + 1]
             coords.append((depth, width))
-        return [(roles[i], coords[i][0], coords[i][1]) for i in range(11)]
+        return [(roles[i], coords[i][0], coords[i][1], arrows[i], emphasis[i], marking[i]) for i in range(11)]
 
-    def set_formation(self, team: PesTeam, slots11: List[Tuple[int, int, int]]) -> None:
-        """Writes 11 (role, depth, width) into formation copy 1 (and syncs copies 2-4)."""
+    def set_formation(self, team: PesTeam, slots11: List[Tuple[int, ...]]) -> None:
+        """Writes 11 (role, depth, width[, arrows, emphasis, marking]) into all 4 formation copies."""
         if team.t_idx is None or len(slots11) < 11:
             return
         for copy_idx in range(4):
             a = self.tadr(team) + FORM_OFF + copy_idx * FORM_LEN
             for i in range(11):
-                role, depth, width = slots11[i]
-                self.data[a + 24 + i] = int(role) & 0xFF
+                s = slots11[i]
+                role, depth, width = int(s[0]), int(s[1]), int(s[2])
+                self.data[a + 24 + i] = role & 0xFF
                 if i >= 1:
-                    self.data[a + 4 + (i - 1) * 2] = max(5, min(48, int(depth))) & 0xFF
-                    self.data[a + 4 + (i - 1) * 2 + 1] = max(5, min(95, int(width))) & 0xFF
+                    self.data[a + 4 + (i - 1) * 2] = max(2, min(48, depth)) & 0xFF
+                    self.data[a + 4 + (i - 1) * 2 + 1] = max(2, min(98, width)) & 0xFF
+                if len(s) >= 4:
+                    self.data[a + 35 + i] = int(s[3]) & 0xFF
+                if len(s) >= 5:
+                    self.data[a + 46 + i] = max(0, min(2, int(s[4]))) & 0xFF
+                if len(s) >= 6:
+                    self.data[a + 79 + i] = int(s[5]) & 0xFF
 
     def strategy(self, team: PesTeam) -> List[int]:
         if team.t_idx is None:

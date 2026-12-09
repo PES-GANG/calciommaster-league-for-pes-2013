@@ -24,10 +24,12 @@ from .db import (
 from .pes13_io import (
     ABIL_ES,
     FORMATION_PRESETS,
+    POS,
     ROLE_TO_POS,
     EditBin,
     EmblemExtractor,
     autodetect_paths,
+    formation_shape,
     is_pes2013_running,
     launch_pes2013,
     restore_original_editbin,
@@ -521,19 +523,35 @@ class ManagerHandler(BaseHTTPRequestHandler):
                     "SELECT team_id, name, abbr, division_id, is_user FROM teams WHERE division_id > 0 ORDER BY division_id, name"
                 ).fetchall()
             ]
-            formation = json.loads(team["formation_json"] or "[]")
-            if len(formation) < 11:
-                formation = [list(x) for x in FORMATION_PRESETS["4-4-2"]]
+            formation = engine._normalize_formation(json.loads(team["formation_json"] or "[]"))
             formation_labeled = [
-                {"slot": i, "role": slot[0], "pos": ROLE_TO_POS.get(slot[0], "CMF"), "depth": slot[1], "width": slot[2]}
+                {
+                    "slot": i,
+                    "role": slot[0],
+                    "pos": ROLE_TO_POS.get(slot[0], "CMF"),
+                    "depth": slot[1],
+                    "width": slot[2],
+                    "arrows": slot[3],
+                    "emphasis": slot[4],
+                    "marking": slot[5],
+                }
                 for i, slot in enumerate(formation[:11])
             ]
+            strat = json.loads(team["strategy_json"] or "[]")
+            if len(strat) < 7:
+                strat = [60, 55, 50, 55, 55, 50, 50]
+            takers = json.loads(team["takers_json"] or "[]")
+            if len(takers) < 7:
+                takers = [0, 0, 0, 0, 0, 0, 0]
             self._send_json({
                 "team": team,
                 "squad": squad,
                 "formation": formation_labeled,
-                "strategy": json.loads(team["strategy_json"] or "[]"),
+                "shape": formation_shape(formation),
+                "strategy": strat[:7],
+                "takers": takers[:7],
                 "presets": list(FORMATION_PRESETS.keys()),
+                "positions_list": list(POS),
                 "teams_list": all_div_teams,
                 "is_editable": (tid == user_tid) or (user_tid == 0),
                 "abilities_es": list(ABIL_ES),
@@ -782,8 +800,38 @@ class ManagerHandler(BaseHTTPRequestHandler):
                 engine.apply_formation_preset(db, tid, body["preset"])
             elif "slot" in body:
                 engine.update_formation_slot(
-                    db, tid, int(body["slot"]), int(body["depth"]), int(body["width"]), body.get("role")
+                    db,
+                    tid,
+                    int(body["slot"]),
+                    depth=body.get("depth"),
+                    width=body.get("width"),
+                    pos_name=body.get("pos_name"),
+                    arrows=body.get("arrows"),
+                    emphasis=body.get("emphasis"),
+                    marking=body.get("marking"),
                 )
+            db.commit()
+            self._send_json({"ok": True})
+            return
+
+        if sub == "squad/strategy":
+            tid = int(body["team_id"])
+            engine.update_team_strategy(db, tid, body["sliders"])
+            db.commit()
+            self._send_json({"ok": True})
+            return
+
+        if sub == "squad/takers":
+            tid = int(body["team_id"])
+            engine.update_team_takers(db, tid, body["takers"])
+            db.commit()
+            self._send_json({"ok": True})
+            return
+
+        if sub == "squad/copy_tactics":
+            tid = int(body["team_id"])
+            src_tid = int(body["source_team_id"])
+            engine.copy_tactics_from_team(db, tid, src_tid)
             db.commit()
             self._send_json({"ok": True})
             return

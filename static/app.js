@@ -14,6 +14,8 @@ const state = {
   fixturesOnlyMine: false,
   squadTeamId: null,
   swapSelectedPlayerId: null,
+  selectedPitchSlot: 0,
+  tacticsTab: "player",
   emblemSig: "init",
   wizardGameDir: "",
 };
@@ -746,39 +748,183 @@ async function renderFixtures() {
   `;
 }
 
-// ------------------------------------------------------------------ VIEW: SQUAD & 2D TACTICS
+// ------------------------------------------------------------------ VIEW: SQUAD & 2D TACTICS (PES-13-EDITOR GRADE)
+
+const SET_PIECE_LABELS_ES = [
+  "Tiro libre largo",
+  "Tiro libre corto",
+  "Córner izquierdo",
+  "Córner derecho",
+  "Penales",
+  "2.º tiro libre",
+  "Capitán (©)",
+];
+
+const STRATEGY_LABELS_ES = [
+  "Apoyo de jugadores",
+  "Rango de apoyo",
+  "Cambio de posición",
+  "Presión",
+  "Línea defensiva",
+  "Compacidad",
+  "Estrategia defensiva",
+];
+
+// Bit 0=Down, 1=Down-Right, 2=Right, 3=Up-Right, 4=Up, 5=Up-Left, 6=Left, 7=Down-Left
+const ARROW_VECTORS = [
+  [0, 1], [0.7, 0.7], [1, 0], [0.7, -0.7], [0, -1], [-0.7, -0.7], [-1, 0], [-0.7, 0.7]
+];
+const ARROW_SYMBOLS = ["↓", "↘", "→", "↗", "↑", "↖", "←", "↙"];
+const ARROW_NAMES_ES = ["Atrás", "Atrás-Der.", "Derecha", "Adelante-Der.", "Adelante", "Adelante-Izq.", "Izquierda", "Atrás-Izq."];
+
+function renderNodeArrowsSvg(mask) {
+  if (!mask) return "";
+  let lines = "";
+  for (let bit = 0; bit < 8; bit++) {
+    if (!((mask >> bit) & 1)) continue;
+    const [dx, dy] = ARROW_VECTORS[bit];
+    const x1 = 33 + dx * 20;
+    const y1 = 33 + dy * 20;
+    const x2 = 33 + dx * 30;
+    const y2 = 33 + dy * 30;
+    // Arrowhead
+    const px = -dy * 4;
+    const py = dx * 4;
+    const bx = 33 + dx * 24;
+    const by = 33 + dy * 24;
+    lines += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#fbbf24" stroke-width="2.4" stroke-linecap="round"/>`;
+    lines += `<polygon points="${x2.toFixed(1)},${y2.toFixed(1)} ${(bx + px).toFixed(1)},${(by + py).toFixed(1)} ${(bx - px).toFixed(1)},${(by - py).toFixed(1)}" fill="#fbbf24"/>`;
+  }
+  return `<svg class="node-arrows-svg" viewBox="0 0 66 66">${lines}</svg>`;
+}
+
+function depthToTopPct(idx, depth) {
+  return idx === 0 ? 90 : Math.max(10, Math.min(84, 92 - (depth / 48) * 78));
+}
+function widthToLeftPct(idx, width) {
+  return idx === 0 ? 50 : Math.max(8, Math.min(92, 6 + (width / 100) * 88));
+}
 
 async function renderSquad() {
   const tid = state.squadTeamId || state.dashboard.meta.user_team_id || "";
   const data = await api(`/api/careers/${state.careerId}/squad${tid ? "?team_id=" + tid : ""}`);
   state.squadTeamId = data.team.team_id;
+  state._lastSquadData = data;
   const el = document.getElementById("view-content");
   const starters = data.squad.slice(0, 11);
   const bench = data.squad.slice(11);
   const canEdit = data.is_editable;
+  const capSlot = (data.takers && data.takers.length >= 7) ? data.takers[6] : 0;
 
-  // Build 2D pitch nodes: depth 0..50 maps bottom (91%) to top (14%); width 0..100 maps left (10%) to right (90%)
+  if (state.selectedPitchSlot < 0 || state.selectedPitchSlot >= starters.length) {
+    state.selectedPitchSlot = 0;
+  }
+
+  // Build 2D pitch nodes with 8-way run arrows, emphasis border, captain badge, and drag-and-drop!
   const pitchNodes = starters.map((p, idx) => {
-    const slot = data.formation[idx] || { pos: p.reg_pos, depth: 25, width: 50 };
-    const topPct = idx === 0 ? 90 : Math.max(12, Math.min(82, 92 - (slot.depth / 48) * 76));
-    const leftPct = idx === 0 ? 50 : Math.max(10, Math.min(90, 8 + (slot.width / 100) * 84));
+    const slot = data.formation[idx] || { pos: p.reg_pos, depth: 25, width: 50, arrows: 0, emphasis: 1, marking: 255 };
+    const topPct = depthToTopPct(idx, slot.depth);
+    const leftPct = widthToLeftPct(idx, slot.width);
     const unavail = p.injured_rounds > 0 || p.suspended_rounds > 0;
-    const sel = state.swapSelectedPlayerId === p.player_id;
+    const isSel = state.selectedPitchSlot === idx || state.swapSelectedPlayerId === p.player_id;
     const stamColor = p.stamina >= 80 ? "#22c55e" : (p.stamina >= 65 ? "#f59e0b" : "#ef4444");
+    const emphCls = idx === 0 ? "gk" : `emph-${slot.emphasis ?? 1}`;
     return `
-      <div class="pitch-node ${sel ? "selected" : ""}" style="top:${topPct}%;left:${leftPct}%;"
-           onclick="${canEdit ? `onPlayerSwapClick(${p.player_id})` : `openPlayerModal(${p.player_id})`}"
-           title="${esc(p.name)} (${p.reg_pos}, OVR ${p.ovr}, Resistencia ${p.stamina}%)">
-        <div class="node-circle ${idx === 0 ? "gk" : ""} ${unavail ? "unavail" : ""}">${p.ovr}</div>
+      <div class="pitch-node ${isSel ? "selected" : ""}" data-slot="${idx}" data-pid="${p.player_id}"
+           style="top:${topPct}%;left:${leftPct}%;"
+           onpointerdown="onPitchNodePointerDown(event, ${idx}, ${p.player_id})"
+           title="${esc(p.name)} (${slot.pos}, OVR ${p.ovr}, Resistencia ${p.stamina}%) — Arrastra para mover en cancha">
+        ${renderNodeArrowsSvg(slot.arrows || 0)}
+        <div class="node-circle ${emphCls} ${unavail ? "unavail" : ""}" style="z-index:2;">
+          ${p.ovr}
+          ${idx === capSlot ? '<span class="cap-badge" title="Capitán">C</span>' : ""}
+        </div>
         <div class="node-pos">${esc(slot.pos)}</div>
         <div class="node-name">${esc(p.name.split(" ").slice(-1)[0])}</div>
         <div class="stamina-bar"><div class="stamina-fill" style="width:${p.stamina}%;background:${stamColor};"></div></div>
       </div>`;
   }).join("");
 
+  // Selected starter inspector + Set pieces + Team Strategy tabs (mirrors PES-13-EDITOR TacticsDialog)
+  const selSlotIdx = state.selectedPitchSlot;
+  const selPlayer = starters[selSlotIdx];
+  const selForm = data.formation[selSlotIdx] || { pos: "GK", depth: 4, width: 50, arrows: 0, emphasis: 1, marking: 255 };
+  const arrowGrid = [5, 4, 3, 6, -1, 2, 7, 0, 1];
+  const dis = canEdit ? "" : "disabled";
+
+  let tacticsBody = "";
+  if (state.tacticsTab === "player" && selPlayer) {
+    tacticsBody = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <div>
+          <strong>#${selPlayer.shirt_number} ${esc(selPlayer.name)}</strong>
+          <span class="muted">(${selSlotIdx === 0 ? "Arquero" : `Titular #${selSlotIdx + 1}`} · Nat: ${selPlayer.reg_pos})</span>
+        </div>
+        ${canEdit ? `<button class="btn btn-secondary btn-sm" onclick="startSwapFromStarter(${selPlayer.player_id})">⇄ Intercambiar</button>` : ""}
+      </div>
+      <div style="display:grid;grid-template-columns:1fr auto;gap:14px;align-items:start;">
+        <div>
+          <div class="form-row">
+            <label>Posición táctica en cancha</label>
+            <select ${selSlotIdx === 0 || !canEdit ? "disabled" : ""} onchange="updatePitchSlotField(${selSlotIdx}, {pos_name: this.value})">
+              ${(data.positions_list || []).map(pos => `<option value="${pos}" ${pos === selForm.pos ? "selected" : ""}>${pos}</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-row">
+            <label>Énfasis (actitud)</label>
+            <select ${dis} onchange="updatePitchSlotField(${selSlotIdx}, {emphasis: Number(this.value)})">
+              <option value="0" ${selForm.emphasis === 0 ? "selected" : ""}>🛡️ Defensivo (borde azul)</option>
+              <option value="1" ${selForm.emphasis === 1 ? "selected" : ""}>⚖️ Equilibrado (borde verde)</option>
+              <option value="2" ${selForm.emphasis === 2 ? "selected" : ""}>⚔️ Ofensivo (borde naranja)</option>
+            </select>
+          </div>
+          <div class="form-row" style="margin-bottom:0;">
+            <label>Marca personal</label>
+            <select ${dis} onchange="updatePitchSlotField(${selSlotIdx}, {marking: Number(this.value)})">
+              <option value="255" ${(selForm.marking === 255 || selForm.marking > 10) ? "selected" : ""}>(Ninguna)</option>
+              ${Array.from({ length: 11 }, (_, i) => `<option value="${i}" ${selForm.marking === i ? "selected" : ""}>Jugador rival #${i + 1}</option>`).join("")}
+            </select>
+          </div>
+        </div>
+        <div style="text-align:center;">
+          <label class="muted" style="font-size:0.78rem;font-weight:700;">Flechas de desmarque</label>
+          <div class="arrow-compass">
+            ${arrowGrid.map(bit => {
+              if (bit < 0) return `<div class="arrow-center">RUN</div>`;
+              const on = ((selForm.arrows || 0) >> bit) & 1;
+              return `<button class="arrow-btn ${on ? "on" : ""}" ${dis} title="${ARROW_NAMES_ES[bit]}"
+                onclick="togglePitchArrow(${selSlotIdx}, ${bit})">${ARROW_SYMBOLS[bit]}</button>`;
+            }).join("")}
+          </div>
+        </div>
+      </div>`;
+  } else if (state.tacticsTab === "pieces") {
+    const takers = data.takers || [0, 0, 0, 0, 0, 0, 0];
+    tacticsBody = SET_PIECE_LABELS_ES.map((lbl, k) => `
+      <div class="taker-row">
+        <span class="muted">${lbl}</span>
+        <select ${dis} onchange="updateTaker(${k}, Number(this.value))">
+          ${data.squad.map((p, sIdx) => `<option value="${sIdx}" ${takers[k] === sIdx ? "selected" : ""}>#${p.shirt_number} ${esc(p.name)} (${p.reg_pos}, ${p.ovr})</option>`).join("")}
+        </select>
+      </div>`).join("");
+  } else {
+    const strat = data.strategy || [60, 55, 50, 55, 55, 50, 50];
+    tacticsBody = STRATEGY_LABELS_ES.map((lbl, k) => `
+      <div class="slider-row">
+        <span class="muted">${lbl}</span>
+        <input type="range" min="0" max="100" step="5" value="${strat[k] ?? 50}" ${dis}
+          oninput="document.getElementById('strat-val-${k}').textContent=this.value"
+          onchange="updateStrategySlider(${k}, Number(this.value))" />
+        <strong id="strat-val-${k}" style="text-align:right;">${strat[k] ?? 50}</strong>
+      </div>`).join("");
+  }
+
+  const swapPlayerObj = state.swapSelectedPlayerId ? data.squad.find(x => x.player_id === state.swapSelectedPlayerId) : null;
+
   const renderPlayerRow = (p, idx, isStarter) => {
-    const sel = state.swapSelectedPlayerId === p.player_id;
+    const sel = state.swapSelectedPlayerId === p.player_id || (isStarter && state.selectedPitchSlot === idx && !state.swapSelectedPlayerId);
     const statusBadges = [];
+    if (idx === capSlot) statusBadges.push(`<span class="badge badge-gold">©</span>`);
     if (p.injured_rounds > 0) statusBadges.push(`<span class="badge badge-red">LES ${p.injured_rounds}f</span>`);
     if (p.suspended_rounds > 0) statusBadges.push(`<span class="badge badge-gold">SUSP ${p.suspended_rounds}f</span>`);
     if (p.loan_from_team_id > 0) statusBadges.push(`<span class="badge badge-cyan">CED</span>`);
@@ -786,11 +932,12 @@ async function renderSquad() {
     const diffBadge = diff > 0
       ? ` <span title="Subió +${diff} OVR desde el inicio" style="color:#34d399;font-size:0.74rem;font-weight:800;">▲+${diff}</span>`
       : (diff < 0 ? ` <span title="Bajó ${diff} OVR desde el inicio" style="color:#f87171;font-size:0.74rem;font-weight:800;">▼${diff}</span>` : "");
+    const posShown = isStarter && data.formation[idx] ? data.formation[idx].pos : p.reg_pos;
     return `
-      <tr class="${sel ? "row-swap-selected" : ""}" style="cursor:pointer;" onclick="${canEdit ? `onPlayerSwapClick(${p.player_id})` : ""}">
+      <tr class="${sel ? "row-swap-selected" : ""}" style="cursor:pointer;" onclick="${canEdit ? `onPlayerSwapClick(${p.player_id}, ${isStarter ? idx : -1})` : ""}">
         <td class="num">${isStarter ? `<span class="badge badge-green">XI</span>` : `<span class="muted">SUP</span>`}</td>
         <td class="num">${p.shirt_number || "-"}</td>
-        <td><span class="pos-tag pos-${posGroup(p.reg_pos)}">${esc(p.reg_pos)}</span></td>
+        <td><span class="pos-tag pos-${posGroup(posShown)}">${esc(posShown)}</span></td>
         <td>
           <strong>${esc(p.name)}</strong> ${statusBadges.join(" ")}
         </td>
@@ -805,39 +952,56 @@ async function renderSquad() {
       </tr>`;
   };
 
-  // Cache squad players for modal lookup
-  state._lastSquadData = data;
-
   el.innerHTML = `
     <div class="panel" style="padding:14px 18px;">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
-        <div style="display:flex;align-items:center;gap:10px;">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           ${crestImg(data.team.team_id, "crest crest-md")}
-          <select style="width:240px;" onchange="state.squadTeamId=Number(this.value);state.swapSelectedPlayerId=null;renderSquad()">
+          <select style="width:220px;" onchange="state.squadTeamId=Number(this.value);state.swapSelectedPlayerId=null;state.selectedPitchSlot=0;renderSquad()">
             ${data.teams_list.map(t => `<option value="${t.team_id}" ${t.team_id === data.team.team_id ? "selected" : ""}>${esc(t.name)}${t.is_user ? " ★" : ""}</option>`).join("")}
           </select>
+          <span class="pill pill-cyan">Esquema: ${esc(data.shape || data.team.formation_name)}</span>
         </div>
         ${canEdit ? `
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-            <select style="width:155px;" onchange="if(this.value) applyFormationPreset(this.value)">
-              <option value="">Formación: ${esc(data.team.formation_name)}</option>
-              ${data.presets.map(pr => `<option value="${pr}">Cambiar a ${pr}</option>`).join("")}
+            <select style="width:150px;" onchange="if(this.value) applyFormationPreset(this.value)">
+              <option value="">Preset formación...</option>
+              ${data.presets.map(pr => `<option value="${pr}">${pr}</option>`).join("")}
             </select>
-            <button class="btn btn-secondary btn-sm" onclick="autoPickXI()">✨ Mejor XI Automático</button>
+            <select style="width:175px;" onchange="if(this.value) copyTacticsFrom(Number(this.value))">
+              <option value="">Copiar táctica de...</option>
+              ${data.teams_list.filter(t => t.team_id !== data.team.team_id).map(t => `<option value="${t.team_id}">${esc(t.name)}</option>`).join("")}
+            </select>
+            <button class="btn btn-secondary btn-sm" onclick="autoPickXI()">✨ Mejor XI</button>
             <button class="btn btn-primary btn-sm" onclick="syncEditBin(false)">Guardar en EDIT.bin</button>
           </div>` : `<span class="muted">Vista de solo lectura (equipo rival)</span>`}
       </div>
-      ${canEdit ? `<div class="muted" style="margin-top:8px;font-size:0.8rem;">💡 Haz clic en dos jugadores (en la cancha o en la lista) para intercambiarlos de lugar. Los primeros 11 son el XI titular que se escribe en <code>EDIT.bin</code>.</div>` : ""}
+      ${swapPlayerObj ? `
+        <div style="margin-top:10px;padding:8px 12px;border-radius:8px;background:rgba(245,158,11,0.16);border:1px solid #f59e0b;display:flex;justify-content:space-between;align-items:center;">
+          <span>⇄ Haz clic en otro jugador (de la lista o cancha) para intercambiarlo con <strong>${esc(swapPlayerObj.name)}</strong></span>
+          <button class="btn btn-ghost btn-sm" onclick="state.swapSelectedPlayerId=null;renderSquad()">Cancelar</button>
+        </div>` : (canEdit ? `<div class="muted" style="margin-top:8px;font-size:0.8rem;">💡 <strong>Arrastra</strong> jugadores en la cancha para moverlos · <strong>Clic en cancha</strong> para editar posición, énfasis, flechas y marca · <strong>2 clics en la tabla</strong> para intercambiar titular/suplente.</div>` : "")}
     </div>
 
     <div class="squad-layout">
-      <div class="panel" style="padding:14px;">
-        <div class="pitch">
-          <div class="pitch-line-mid"></div>
-          <div class="pitch-circle"></div>
-          <div class="pitch-box-top"></div>
-          <div class="pitch-box-bot"></div>
-          ${pitchNodes}
+      <div>
+        <div class="panel" style="padding:14px;margin-bottom:14px;">
+          <div id="tactics-pitch" class="pitch">
+            <div class="pitch-line-mid"></div>
+            <div class="pitch-circle"></div>
+            <div class="pitch-box-top"></div>
+            <div class="pitch-box-bot"></div>
+            ${pitchNodes}
+          </div>
+        </div>
+
+        <div class="panel" style="padding:14px;">
+          <div class="tabs" style="margin-bottom:12px;">
+            <button class="tab-btn ${state.tacticsTab === "player" ? "active" : ""}" onclick="state.tacticsTab='player';renderSquad()">🎯 Jugador</button>
+            <button class="tab-btn ${state.tacticsTab === "pieces" ? "active" : ""}" onclick="state.tacticsTab='pieces';renderSquad()">🚩 Balón Parado y ©</button>
+            <button class="tab-btn ${state.tacticsTab === "strategy" ? "active" : ""}" onclick="state.tacticsTab='strategy';renderSquad()">⚙️ Estrategia</button>
+          </div>
+          ${tacticsBody}
         </div>
       </div>
 
@@ -858,9 +1022,128 @@ async function renderSquad() {
   `;
 }
 
-async function onPlayerSwapClick(pid) {
+// Drag & drop on 2D pitch (with click fallback to select starter or complete swap)
+function onPitchNodePointerDown(ev, slotIdx, pid) {
+  ev.preventDefault();
+  const data = state._lastSquadData;
+  const canEdit = data?.is_editable;
+  if (state.swapSelectedPlayerId && canEdit) {
+    onPlayerSwapClick(pid, slotIdx);
+    return;
+  }
+  const pitchEl = document.getElementById("tactics-pitch");
+  const nodeEl = ev.currentTarget;
+  if (!pitchEl || !nodeEl) return;
+
+  const startX = ev.clientX;
+  const startY = ev.clientY;
+  let moved = false;
+  let curDepth = data.formation[slotIdx]?.depth ?? 25;
+  let curWidth = data.formation[slotIdx]?.width ?? 50;
+
+  const onMove = (e) => {
+    if (!canEdit || slotIdx === 0) return;
+    const dx = e.clientX - startX;
+    const dy = e.clientY - startY;
+    if (!moved && Math.hypot(dx, dy) < 5) return;
+    moved = true;
+    nodeEl.classList.add("dragging");
+    const rect = pitchEl.getBoundingClientRect();
+    const xPct = Math.max(6, Math.min(94, ((e.clientX - rect.left) / rect.width) * 100));
+    const yPct = Math.max(10, Math.min(84, ((e.clientY - rect.top) / rect.height) * 100));
+    nodeEl.style.left = xPct + "%";
+    nodeEl.style.top = yPct + "%";
+    curWidth = Math.max(4, Math.min(96, Math.round(((xPct - 6) / 88) * 100)));
+    curDepth = Math.max(3, Math.min(48, Math.round(((92 - yPct) / 78) * 48)));
+  };
+
+  const onUp = async () => {
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onUp);
+    nodeEl.classList.remove("dragging");
+    state.selectedPitchSlot = slotIdx;
+    if (moved && canEdit && slotIdx > 0) {
+      await updatePitchSlotField(slotIdx, { depth: curDepth, width: curWidth });
+    } else {
+      state.tacticsTab = "player";
+      renderSquad();
+    }
+  };
+
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onUp);
+}
+
+function startSwapFromStarter(pid) {
+  state.swapSelectedPlayerId = pid;
+  renderSquad();
+}
+
+async function updatePitchSlotField(slotIdx, fields) {
+  try {
+    await api(`/api/careers/${state.careerId}/squad/formation`, {
+      method: "POST",
+      body: JSON.stringify({ team_id: state.squadTeamId, slot: slotIdx, ...fields }),
+    });
+    renderSquad();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function togglePitchArrow(slotIdx, bit) {
+  const cur = state._lastSquadData?.formation?.[slotIdx]?.arrows || 0;
+  const next = cur ^ (1 << bit);
+  await updatePitchSlotField(slotIdx, { arrows: next });
+}
+
+async function updateTaker(idx, squadSlot) {
+  const takers = [...(state._lastSquadData?.takers || [0, 0, 0, 0, 0, 0, 0])];
+  takers[idx] = squadSlot;
+  try {
+    await api(`/api/careers/${state.careerId}/squad/takers`, {
+      method: "POST",
+      body: JSON.stringify({ team_id: state.squadTeamId, takers }),
+    });
+    state._lastSquadData.takers = takers;
+    if (idx === 6) renderSquad(); // Refresh captain © badge
+    else toast("Lanzador actualizado.");
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function updateStrategySlider(idx, val) {
+  const sliders = [...(state._lastSquadData?.strategy || [60, 55, 50, 55, 55, 50, 50])];
+  sliders[idx] = val;
+  try {
+    await api(`/api/careers/${state.careerId}/squad/strategy`, {
+      method: "POST",
+      body: JSON.stringify({ team_id: state.squadTeamId, sliders }),
+    });
+    state._lastSquadData.strategy = sliders;
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function copyTacticsFrom(srcTeamId) {
+  try {
+    await api(`/api/careers/${state.careerId}/squad/copy_tactics`, {
+      method: "POST",
+      body: JSON.stringify({ team_id: state.squadTeamId, source_team_id: srcTeamId }),
+    });
+    toast("Formación y estrategia copiadas correctamente.");
+    renderSquad();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function onPlayerSwapClick(pid, starterIdx = -1) {
   if (!state.swapSelectedPlayerId) {
     state.swapSelectedPlayerId = pid;
+    if (starterIdx >= 0) state.selectedPitchSlot = starterIdx;
     renderSquad();
     return;
   }

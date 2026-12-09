@@ -15,7 +15,7 @@ Aplicación compañera dedicada para **Pro Evolution Soccer 2013 (PC)** que devu
 ## Uso rápido
 
 ### Ejecutable Windows (`.exe`)
-Descarga o abre `Master.League+.0.1.6.exe`. Tus partidas se guardan automáticamente en `Documentos\Master League+\`.
+Descarga o abre `Master.League+.0.1.7.exe`. Tus partidas se guardan automáticamente en `Documentos\Master League+\`.
 
 ### Desde código fuente (Python 3.10+)
 ```powershell
