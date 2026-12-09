@@ -649,7 +649,7 @@ def start_external_direct_match(
         keys = read_menu_keys(settings_path)
         pad = is_gamepad_connected()
         _log(f"Salto directo {home_id} vs {away_id} lado={user_side} mando={pad} teclas={keys}")
-        deadline = time.time() + 150.0
+        deadline = time.time() + 180.0
         pid = None
         while time.time() < deadline:
             pid = find_pes2013_pid()
@@ -669,6 +669,7 @@ def start_external_direct_match(
         team_taps = 0
         title_taps = 0
         was_foreground = True
+        last_flags = (0, 0)
 
         while time.time() < deadline:
             time.sleep(0.15)
@@ -699,6 +700,10 @@ def start_external_direct_match(
                 time.sleep(1.0)
                 continue
 
+            if (pre1, pre2) != last_flags:
+                last_flags = (pre1, pre2)
+                _log(f"Banderas pre-partido={pre1},{pre2} local={confirmed} (modo={mode_group} pantalla={screen_id})")
+
             if not auto_nav:
                 continue
 
@@ -708,9 +713,6 @@ def start_external_direct_match(
                 last_state = cur_state
                 state_entered = now
                 _log(f"Estado modo={mode_group} pantalla={screen_id}")
-
-            if mode_group == 2:
-                return  # User opened Options manually
 
             foreground = _is_pid_foreground(pid)
             if foreground != was_foreground:
@@ -727,6 +729,11 @@ def start_external_direct_match(
                     last_key = now
             elif mode_group == 1 and screen_id == 2:
                 if (now - state_entered) >= 0.55 and (now - last_key) >= 0.90:
+                    _tap_dik(keys["cross"])
+                    last_key = now
+            elif mode_group == 2 and screen_id == 3:
+                # Exhibition mode selection, cursor on the friendly match
+                if (now - state_entered) >= 0.60 and (now - last_key) >= 0.95:
                     _tap_dik(keys["cross"])
                     last_key = now
             elif mode_group == 3 and screen_id == 11:

@@ -60,6 +60,9 @@ Verificado en vivo el 8 dic 2026 mediante lectura `ReadProcessMemory` (solo lect
 - **Opción B (`mlplus.dll`, módulo Kitserver 13 x86)**: cargado por `kload.dll` vía `dll = mlplus` en `kitserver\config.txt`. Lee `kitserver\mlplus_match.txt` (`home`, `away`, `user_side`, `auto_nav`), mantiene ambos clubes en memoria, engancha `XInputGetState` en la IAT y conduce la máquina de estados real (`Título → Menú Principal → Selección de bandos → Selección de equipos → Pre-Partido`), con respaldo automático por teclado `SendInput` si no hay mando XInput conectado.
 - **Opción A (respaldo externo sin Kitserver)**: parchea temporalmente `OPTION.bin` (`0x33E`/`0x340`) antes de lanzar `pes2013.exe`, sincroniza `*(0x019E8240)`/`*(0x019E8244)` vía `WriteProcessMemory` y usa la misma máquina de estados vía `ReadProcessMemory` + `SendInput`. Tanto `EDIT.bin` como `OPTION.bin` y `mlplus_match.txt` se restauran automáticamente al cerrar `pes2013.exe`.
 
+## Corrección v0.1.11
+- `modo=2 pantalla=3` es la **selección de modo de Exhibición** (cursor en partido amistoso), no Opciones.
+
 ## Teclas de menú (`settings.dat`) — v0.1.10
 - Confirmar en los menús es la acción **Cruz** del teclado (por defecto la tecla **X**), no Enter; con Enter el salto se quedaba en el título.
 - En `Documents\\KONAMI\\Pro Evolution Soccer 2013\\settings.dat`, tras el GUID `GUID_SysKeyboard` vienen entradas de 4 bytes `[0, DIK, eje, acción]`; acción `2` = Cruz, `8`/`9` = Start/Select.
