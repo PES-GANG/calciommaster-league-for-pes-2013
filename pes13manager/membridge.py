@@ -125,8 +125,14 @@ def begin_clean_session(
         return info
 
 
+# True once EDIT.bin has been restored at least once while this app instance was running
+restored_this_run = False
+last_restore_error = ""
+
+
 def restore_session(reason: str = "manual") -> Tuple[bool, str]:
     """Restores EDIT.bin & OPTION.bin from the active session snapshots and cleans up trigger files."""
+    global restored_this_run, last_restore_error
     with _session_lock:
         info = load_active_session()
         if not info:
@@ -143,9 +149,12 @@ def restore_session(reason: str = "manual") -> Tuple[bool, str]:
                 shutil.copy2(bak_path, edit_path)
                 os.remove(bak_path)
                 restored = True
+                restored_this_run = True
+                last_restore_error = ""
                 msg = f"EDIT.bin restaurado automáticamente ({reason})."
             except Exception as e:
-                return False, f"No se pudo restaurar EDIT.bin: {e}"
+                last_restore_error = f"No se pudo restaurar EDIT.bin: {e}"
+                return False, last_restore_error
         else:
             msg = "Respaldo de sesión no encontrado; sesión limpiada."
 
@@ -227,6 +236,19 @@ def restore_on_app_exit() -> None:
     info = load_active_session()
     if info and info.get("auto_restore", True):
         restore_session(reason="cierre de Master League+")
+
+
+def restore_on_window_close() -> None:
+    """Restore on exit and tell the user with a Windows dialog what happened to EDIT.bin."""
+    restore_on_app_exit()
+    if last_restore_error:
+        text, icon = last_restore_error + "\nTu respaldo sigue guardado junto a EDIT.bin.", 0x30
+    elif restored_this_run:
+        text, icon = "Se restauró tu EDIT.bin original.", 0x40
+    else:
+        return
+    if os.name == "nt":
+        ctypes.windll.user32.MessageBoxW(None, text, "Master League+", icon | 0x40000 | 0x10000)
 
 
 atexit.register(restore_on_app_exit)
@@ -537,7 +559,7 @@ def _send_scancode_ext(scan: int, extended: bool = False) -> None:
     inp_down = _INPUT(type=1, u=_INPUT_UNION(ki=_KEYBDINPUT(wVk=0, wScan=scan, dwFlags=0x0008 | ext, time=0, dwExtraInfo=0)))
     inp_up = _INPUT(type=1, u=_INPUT_UNION(ki=_KEYBDINPUT(wVk=0, wScan=scan, dwFlags=0x0008 | 0x0002 | ext, time=0, dwExtraInfo=0)))
     _u32.SendInput(1, ctypes.byref(inp_down), ctypes.sizeof(_INPUT))
-    time.sleep(0.065)
+    time.sleep(0.11)
     _u32.SendInput(1, ctypes.byref(inp_up), ctypes.sizeof(_INPUT))
 
 
@@ -556,12 +578,78 @@ ADDR_PREMATCH_FLAG_1 = 0x019ED880  # u32: 0 until Pre-Match menu loads, then 1
 ADDR_PREMATCH_FLAG_2 = 0x019ED90C  # u32: 0 until Pre-Match menu loads, then 1
 
 
-def start_external_direct_match(home_id: int, away_id: int, user_side: str = "home", auto_nav: bool = True) -> None:
-    """Option A fallback (no Kitserver required): injects Home/Away into pes2013.exe v1.04 RAM
+_KEYBOARD_GUID = bytes.fromhex("612b1d6fa0d5cf11bfc7444553540000")
+
+
+def read_menu_keys(settings_path: str) -> Dict[str, int]:
+    """Reads the keyboard bindings from PES 2013's settings.dat (DirectInput DIK codes).
+
+    After the SysKeyboard GUID come 4-byte entries [0, dik_code, axis, action]. Actions 0..9 are
+    triangle, circle, CROSS (menu confirm), square, ..., 8/9 = start/select. Enter is NOT confirm.
+    """
+    keys = {"cross": 0x2D, "start": 0x2F, "select": 0x30}  # defaults: X, V, B
+    try:
+        with open(settings_path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return keys
+    base = data.find(_KEYBOARD_GUID)
+    if base < 0:
+        return keys
+    for name, action in (("cross", 2), ("start", 8), ("select", 9)):
+        entry = data[base + 16 + 4 * action: base + 20 + 4 * action]
+        if len(entry) == 4 and entry[3] == action and 0 < entry[1] < 0xFF:
+            keys[name] = entry[1]
+    return keys
+
+
+def _tap_dik(dik: int) -> None:
+    _send_scancode_ext(dik & 0x7F, bool(dik & 0x80))
+
+
+class _JOYINFOEX(ctypes.Structure):
+    _fields_ = [(n, wt.DWORD) for n in (
+        "dwSize", "dwFlags", "x", "y", "z", "r", "u", "v",
+        "buttons", "buttonNumber", "pov", "res1", "res2")]
+
+
+def is_gamepad_connected() -> bool:
+    try:
+        for i in range(16):
+            info = _JOYINFOEX(dwSize=ctypes.sizeof(_JOYINFOEX), dwFlags=0xFF)
+            if ctypes.windll.winmm.joyGetPosEx(i, ctypes.byref(info)) == 0:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def start_external_direct_match(
+    home_id: int,
+    away_id: int,
+    user_side: str = "home",
+    auto_nav: bool = True,
+    settings_path: str = "",
+    log_path: str = "",
+) -> None:
+    """Injects Home/Away into pes2013.exe v1.04 RAM
     via WriteProcessMemory and drives PES 2013's verified menu state machine until Pre-Match.
     """
+    def _log(msg: str) -> None:
+        if not log_path:
+            return
+        try:
+            os.makedirs(os.path.dirname(log_path), exist_ok=True)
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%H:%M:%S')} {msg}\n")
+        except OSError:
+            pass
+
     def _runner() -> None:
-        deadline = time.time() + 75.0
+        keys = read_menu_keys(settings_path)
+        pad = is_gamepad_connected()
+        _log(f"Salto directo {home_id} vs {away_id} lado={user_side} mando={pad} teclas={keys}")
+        deadline = time.time() + 150.0
         pid = None
         while time.time() < deadline:
             pid = find_pes2013_pid()
@@ -569,6 +657,7 @@ def start_external_direct_match(home_id: int, away_id: int, user_side: str = "ho
                 break
             time.sleep(0.35)
         if not pid:
+            _log("No apareció pes2013.exe")
             return
 
         payload = struct.pack("<HH", int(home_id) & 0xFFFF, int(away_id) & 0xFFFF)
@@ -578,11 +667,14 @@ def start_external_direct_match(home_id: int, away_id: int, user_side: str = "ho
         state_entered = start_t
         last_key = 0.0
         team_taps = 0
+        title_taps = 0
+        was_foreground = True
 
         while time.time() < deadline:
             time.sleep(0.15)
             cur_pid = find_pes2013_pid()
             if cur_pid != pid:
+                _log("pes2013.exe se cerró")
                 return
             try:
                 with Pes13Memory(pid, writable=True) as mem:
@@ -600,8 +692,11 @@ def start_external_direct_match(home_id: int, away_id: int, user_side: str = "ho
                                     injected = True
 
                     if mode_group == 3 and screen_id == 18 and confirmed == int(home_id) and (pre1 != 0 or pre2 != 0):
-                        return  # Pre-Match reached!
-            except Exception:
+                        _log("Pre-Partido alcanzado")
+                        return
+            except Exception as e:
+                _log(f"No se pudo leer la memoria: {e}")
+                time.sleep(1.0)
                 continue
 
             if not auto_nav:
@@ -612,38 +707,50 @@ def start_external_direct_match(home_id: int, away_id: int, user_side: str = "ho
             if cur_state != last_state:
                 last_state = cur_state
                 state_entered = now
+                _log(f"Estado modo={mode_group} pantalla={screen_id}")
 
             if mode_group == 2:
                 return  # User opened Options manually
 
-            if not _is_pid_foreground(pid):
+            foreground = _is_pid_foreground(pid)
+            if foreground != was_foreground:
+                was_foreground = foreground
+                _log("PES en primer plano" if foreground else "PES sin foco: no se envían teclas")
+            if not foreground:
                 continue
 
             if mode_group == 0 or screen_id == 0:
                 if injected and (now - start_t) >= 3.0 and (now - last_key) >= 0.85:
-                    _send_scancode_ext(0x1C, False)
+                    cycle = (keys["cross"], keys["start"], keys["cross"], keys["select"], 0x1C)
+                    _tap_dik(cycle[title_taps % len(cycle)])
+                    title_taps += 1
                     last_key = now
             elif mode_group == 1 and screen_id == 2:
                 if (now - state_entered) >= 0.55 and (now - last_key) >= 0.90:
-                    _send_scancode_ext(0x1C, False)
+                    _tap_dik(keys["cross"])
                     last_key = now
             elif mode_group == 3 and screen_id == 11:
+                if pad:
+                    continue  # the player picks the side with the gamepad; resume on the next screen
                 if (now - state_entered) >= 0.60 and (now - last_key) >= 1.10:
                     if user_side != "none":
                         _send_scancode_ext(0x4D if user_side == "away" else 0x4B, True)
                         time.sleep(0.24)
-                    _send_scancode_ext(0x1C, False)
+                    _tap_dik(keys["cross"])
                     last_key = time.time()
             elif mode_group == 3 and screen_id == 18:
                 if team_taps >= 12:
+                    _log("Límite de toques en selección de equipos")
                     return
                 if (now - state_entered) >= 0.55 and (now - last_key) >= 0.70:
-                    _send_scancode_ext(0x1C, False)
+                    _tap_dik(keys["cross"])
                     team_taps += 1
                     last_key = now
             elif mode_group in (1, 3):
                 if (now - state_entered) >= 0.60 and (now - last_key) >= 0.95:
-                    _send_scancode_ext(0x1C, False)
+                    _tap_dik(keys["cross"])
                     last_key = now
+
+        _log("Tiempo agotado sin llegar a Pre-Partido")
 
     threading.Thread(target=_runner, name="mlplus-ext-directmatch", daemon=True).start()

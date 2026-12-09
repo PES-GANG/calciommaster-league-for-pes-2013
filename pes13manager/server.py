@@ -893,14 +893,20 @@ class ManagerHandler(BaseHTTPRequestHandler):
                     if direct_mode == "kitserver" or (direct_mode == "auto" and ks_stat["has_kitserver"]):
                         if not ks_stat["dll_installed"] or not ks_stat["config_enabled"] or ks_stat.get("dll_outdated"):
                             install_kitserver_mlplus(game_dir)
-                        write_kitserver_match_trigger(game_dir, h_id, a_id, user_side=user_side, auto_nav=auto_nav)
+                        # the DLL only pins the teams; key presses are sent by the app with the real bindings
+                        write_kitserver_match_trigger(game_dir, h_id, a_id, user_side=user_side, auto_nav=False)
                         chosen_direct = "kitserver"
                     elif direct_mode in ("external", "auto"):
                         chosen_direct = "external"
 
                 ok, msg = launch_pes2013(game_dir)
-                if ok and chosen_direct == "external" and h_id > 0 and a_id > 0:
-                    membridge.start_external_direct_match(h_id, a_id, user_side=user_side, auto_nav=auto_nav)
+                if ok and chosen_direct != "off":
+                    user_dir = os.path.dirname(os.path.dirname(res["edit_path"]))
+                    membridge.start_external_direct_match(
+                        h_id, a_id, user_side=user_side, auto_nav=auto_nav,
+                        settings_path=os.path.join(user_dir, "settings.dat"),
+                        log_path=os.path.join(game_dir, "kitserver", "log", "mlplus_nav.log"),
+                    )
                 res["launch_ok"] = ok
                 res["direct_used"] = chosen_direct
                 res["launch_message"] = msg
@@ -1000,7 +1006,7 @@ def run_server(host: str = "127.0.0.1", port: int = 8713, open_browser: bool = T
             )
             webview.start(gui="edgechromium")
             srv.shutdown()
-            membridge.restore_on_app_exit()
+            membridge.restore_on_window_close()
             return
         except Exception as e:
             print(f"Aviso: no se pudo iniciar ventana WebView2 ({e}); abriendo en navegador...")
