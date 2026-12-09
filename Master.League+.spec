@@ -56,7 +56,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="Master.League+.0.1.5",
+    name="Master.League+.0.1.6",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

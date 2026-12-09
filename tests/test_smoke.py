@@ -107,9 +107,23 @@ def run_tests() -> None:
             po = cdb.conn.execute("SELECT * FROM fixtures WHERE comp_type='playoff'").fetchall()
             assert len(po) == 1, f"Esperaba 1 liguilla de promoción, hay {len(po)}"
 
-            # Advance to Season 2 & verify promotion/relegation
+            # Advance to Season 2 & verify promotion/relegation + AI consistency stat evolution
             s2 = engine.advance_to_next_season(cdb)
             print("Temporada 2 iniciada:", s2)
+            ai_risers = cdb.conn.execute(
+                "SELECT p.name, p.base_ovr, p.ovr, t.name AS club FROM players p JOIN teams t ON p.team_id=t.team_id "
+                "WHERE t.division_id > 0 AND t.team_id != ? AND p.ovr > p.base_ovr ORDER BY (p.ovr - p.base_ovr) DESC LIMIT 5",
+                (primera.team_ids[0],),
+            ).fetchall()
+            ai_fallers = cdb.conn.execute(
+                "SELECT p.name, p.base_ovr, p.ovr, t.name AS club FROM players p JOIN teams t ON p.team_id=t.team_id "
+                "WHERE t.division_id > 0 AND t.team_id != ? AND p.ovr < p.base_ovr ORDER BY (p.ovr - p.base_ovr) ASC LIMIT 5",
+                (primera.team_ids[0],),
+            ).fetchall()
+            print("Rivales IA que subieron OVR:", [(r["name"], r["club"], f"{r['base_ovr']}->{r['ovr']}") for r in ai_risers])
+            print("Rivales IA que bajaron OVR:", [(r["name"], r["club"], f"{r['base_ovr']}->{r['ovr']}") for r in ai_fallers])
+            assert len(ai_risers) >= 3, "Esperaba subidas de OVR en clubes IA con buenas rachas"
+            assert len(ai_fallers) >= 3, "Esperaba bajadas de OVR en clubes IA en crisis/declive"
             div1_s2 = {t["team_id"] for t in cdb.get_teams_in_division(1)}
             assert st2[0]["team_id"] in div1_s2, "Campeón de 2da no ascendió"
             assert st1[-1]["team_id"] not in div1_s2, "Último de 1ra no descendió"

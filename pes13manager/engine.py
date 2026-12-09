@@ -943,53 +943,228 @@ def record_match_result(
     return dict(db.conn.execute("SELECT * FROM fixtures WHERE id = ?", (fixture_id,)).fetchone())
 
 
+# Position-focused PES 2013 ability indices (0..25, matching pes13_io.ABIL)
+_POS_KEY_ABILS: Dict[str, Tuple[int, ...]] = {
+    "GK": (25, 1, 6, 20, 2, 24, 21),                  # GK, Def, Resp, Jump, Bal, Ment, Tmw
+    "DEF": (1, 5, 2, 6, 19, 20, 21, 24, 10, 12),      # Def, DefAw, Bal, Resp, Hdr, Jmp, Tmw, Ment, SP, LP
+    "MID": (10, 11, 12, 13, 22, 8, 3, 21, 24, 16),    # SP/LP, Tech, Drib, Sta, Tmw, Ment, TacAw
+    "FWD": (0, 14, 15, 8, 9, 6, 7, 22, 23, 24),       # Atk, ShA, ShP, Drib, Resp, Exp, Tech, AtkAw, Ment
+}
+
+
+def _apply_ability_delta(abilities: List[int], reg_pos: str, delta: int, focus: str = "balanced") -> List[int]:
+    """Adjusts position-relevant PES 2013 abilities smoothly (delta in {-1, +1})."""
+    if len(abilities) != 26:
+        return abilities
+    ab = list(abilities)
+    grp = position_group(reg_pos)
+    primary = set(_POS_KEY_ABILS.get(grp, _POS_KEY_ABILS["MID"]))
+    if focus == "attack":
+        primary.update((0, 14, 15, 8, 10, 22, 23, 24))
+    elif focus == "defense":
+        primary.update((1, 5, 6, 2, 20, 21, 24, 25 if grp == "GK" else 19))
+
+    for idx in range(26):
+        if idx in primary:
+            ab[idx] = max(40, min(99, ab[idx] + delta))
+        elif idx in (3, 16, 21, 24):  # Stamina, Tactical, Teamwork, Mentality drift gently
+            ab[idx] = max(40, min(99, ab[idx] + delta))
+    return ab
+
+
+def _commit_player_ovr_change(
+    db: CareerDB, p: Dict[str, Any], delta_ovr: int, new_xp: int, focus: str = "balanced"
+) -> Optional[int]:
+    """Applies a bounded OVR + ability shift to a player and recalculates market value. Returns new OVR or None."""
+    base_ovr = int(p.get("base_ovr") or p["ovr"])
+    min_ovr = max(46, base_ovr - 6)
+    max_ovr = min(96, base_ovr + 7)
+    new_ovr = max(min_ovr, min(max_ovr, int(p["ovr"]) + delta_ovr))
+    if new_ovr == int(p["ovr"]):
+        db.conn.execute("UPDATE players SET growth_xp = ? WHERE player_id = ?", (new_xp, p["player_id"]))
+        return None
+    actual_delta = 1 if new_ovr > int(p["ovr"]) else -1
+    try:
+        ab = json.loads(p["abilities_json"] or "[]")
+        if len(ab) == 26:
+            ab = _apply_ability_delta(ab, p["reg_pos"], actual_delta, focus=focus)
+            db.conn.execute(
+                "UPDATE players SET ovr = ?, abilities_json = ?, growth_xp = ?, market_value = ? WHERE player_id = ?",
+                (new_ovr, json.dumps(ab), new_xp, estimate_market_value(new_ovr, p["age"]), p["player_id"]),
+            )
+        else:
+            db.conn.execute(
+                "UPDATE players SET ovr = ?, growth_xp = ?, market_value = ? WHERE player_id = ?",
+                (new_ovr, new_xp, estimate_market_value(new_ovr, p["age"]), p["player_id"]),
+            )
+    except Exception:
+        db.conn.execute("UPDATE players SET ovr = ?, growth_xp = ? WHERE player_id = ?", (new_ovr, new_xp, p["player_id"]))
+    return new_ovr
+
+
 def _apply_player_development(
     db: CareerDB, player_id: int, age: int, ovr: int, rating: float, season: int, round_num: int, is_user: bool
 ) -> None:
     p = db.get_player(player_id)
     if not p:
         return
-    xp = p["growth_xp"]
+    xp = int(p["growth_xp"] or 0)
+    mp = int(p["matches_played"] or 0)
+    avg_rating = (float(p["rating_sum"] or 0.0) / mp) if mp >= 4 else rating
+
+    # Individual match & sustained season form XP (applies to BOTH user and AI players!)
     if age <= 23:
-        xp += int((rating - 5.5) * 14)
-    elif age <= 27:
-        xp += int((rating - 6.2) * 8)
-    elif age >= 32:
-        xp -= int((age - 30) * 4)
+        xp += int((rating - 5.6) * 12)
+        if mp >= 5 and avg_rating >= 7.0:
+            xp += 6
+    elif age <= 29:
+        xp += int((rating - 6.35) * 9)
+        if mp >= 6 and avg_rating >= 7.25:
+            xp += 7
+        elif mp >= 6 and avg_rating <= 5.95:
+            xp -= 7
+    elif age <= 31:
+        xp += int((rating - 6.6) * 6)
+        if mp >= 6 and avg_rating <= 6.0:
+            xp -= 6
+    else:
+        xp -= int((age - 30) * 3)
+        if rating >= 7.5:
+            xp += 6  # Great form slows veteran decline
 
     delta_ovr = 0
-    if xp >= 100 and ovr < 96:
+    if xp >= 180:
         delta_ovr = 1
-        xp -= 100
-    elif xp <= -100 and ovr > 52:
+        xp -= 180
+    elif xp <= -180:
         delta_ovr = -1
-        xp += 100
+        xp += 180
 
     if delta_ovr != 0:
-        new_ovr = max(45, min(99, ovr + delta_ovr))
-        try:
-            ab = json.loads(p["abilities_json"] or "[]")
-            if len(ab) == 26:
-                ab = [max(40, min(99, v + delta_ovr)) for v in ab]
-                db.conn.execute(
-                    "UPDATE players SET ovr = ?, abilities_json = ?, growth_xp = ?, market_value = ? WHERE player_id = ?",
-                    (new_ovr, json.dumps(ab), xp, estimate_market_value(new_ovr, age), player_id),
-                )
-            else:
-                db.conn.execute(
-                    "UPDATE players SET ovr = ?, growth_xp = ?, market_value = ? WHERE player_id = ?",
-                    (new_ovr, xp, estimate_market_value(new_ovr, age), player_id),
-                )
-        except Exception:
-            db.conn.execute("UPDATE players SET ovr = ?, growth_xp = ? WHERE player_id = ?", (new_ovr, xp, player_id))
-        if is_user and delta_ovr > 0:
+        new_ovr = _commit_player_ovr_change(db, p, delta_ovr, xp)
+        if new_ovr is not None and is_user:
+            verb = "sube" if delta_ovr > 0 else "baja"
             db.add_news(
                 season, round_num, "development",
-                f"Progreso: {p['name']} sube a {new_ovr} OVR",
-                f"Gracias a sus buenos minutos en cancha, {p['name']} ({age} años) mejoró su media a {new_ovr}."
+                f"Evolución: {p['name']} {verb} a {new_ovr} OVR",
+                f"Por su rendimiento sostenido en cancha, {p['name']} ({age} años) cambió su media a {new_ovr}."
             )
     else:
         db.conn.execute("UPDATE players SET growth_xp = ? WHERE player_id = ?", (xp, player_id))
+
+
+def _apply_team_consistency_evolution(db: CareerDB, season: int, round_num: int) -> None:
+    """Applies sustained team-form evolution across ALL active clubs (especially AI rivals).
+
+    Evaluates each club's last 6 league matches so only *consistent* runs (hot streaks or
+    prolonged slumps, not 1-match luck) gradually lift or lower regular starters' stats.
+    """
+    if round_num < 5:
+        return
+
+    user_tid = int(db.get_meta("user_team_id", "0"))
+    active_teams = db.conn.execute("SELECT * FROM teams WHERE division_id > 0").fetchall()
+    news_posted = 0
+
+    for t in active_teams:
+        tid = t["team_id"]
+        recent = db.conn.execute(
+            "SELECT home_team_id, away_team_id, home_goals, away_goals FROM fixtures "
+            "WHERE season = ? AND comp_type = 'league' AND played = 1 AND (home_team_id = ? OR away_team_id = ?) "
+            "ORDER BY round_num DESC, id DESC LIMIT 6",
+            (season, tid, tid),
+        ).fetchall()
+        if len(recent) < 5:
+            continue
+
+        pts = 0
+        gf = 0
+        ga = 0
+        for f in recent:
+            if f["home_team_id"] == tid:
+                mg, og = f["home_goals"], f["away_goals"]
+            else:
+                mg, og = f["away_goals"], f["home_goals"]
+            gf += mg
+            ga += og
+            pts += 3 if mg > og else (1 if mg == og else 0)
+
+        n_m = len(recent)
+        max_pts = n_m * 3
+        ratio = pts / max_pts
+        gf_pg = gf / n_m
+        ga_pg = ga / n_m
+
+        # Only trigger on genuinely consistent streaks (hot >= 72% pts OR slump <= 24% pts)
+        if ratio >= 0.72:
+            team_xp_base = 14 if ratio >= 0.85 else 9
+            focus = "attack" if gf_pg >= 1.9 else ("defense" if ga_pg <= 0.75 else "balanced")
+            # Nudge club prestige slightly upward on sustained dominance
+            if round_num % 4 == 0:
+                db.conn.execute("UPDATE teams SET prestige = MIN(99, prestige + 1) WHERE team_id = ?", (tid,))
+        elif ratio <= 0.24:
+            team_xp_base = -13 if ratio <= 0.12 else -8
+            focus = "defense" if ga_pg >= 1.8 else ("attack" if gf_pg <= 0.6 else "balanced")
+            if round_num % 4 == 0:
+                db.conn.execute("UPDATE teams SET prestige = MAX(20, prestige - 1) WHERE team_id = ?", (tid,))
+        else:
+            continue
+
+        # Affect regular starters (matches_played >= 4) of this club
+        regulars = db.conn.execute(
+            "SELECT * FROM players WHERE team_id = ? AND matches_played >= 4 ORDER BY squad_slot ASC LIMIT 14",
+            (tid,),
+        ).fetchall()
+
+        changed_names: List[str] = []
+        for row in regulars:
+            p = dict(row)
+            grp = position_group(p["reg_pos"])
+            xp_delta = team_xp_base
+            # Positional weighting: attackers benefit/suffer most from scoring streaks, GK/DEF from defensive runs
+            if focus == "attack" and grp in ("FWD", "MID"):
+                xp_delta = int(xp_delta * 1.25)
+            elif focus == "defense" and grp in ("GK", "DEF"):
+                xp_delta = int(xp_delta * 1.25)
+            # Protect young players slightly from harsh drops, reward them more on hot runs
+            if xp_delta > 0 and p["age"] <= 24:
+                xp_delta = int(xp_delta * 1.2)
+            elif xp_delta < 0 and p["age"] <= 21:
+                xp_delta = int(xp_delta * 0.5)
+
+            new_xp = int(p["growth_xp"] or 0) + xp_delta
+            delta_ovr = 0
+            if new_xp >= 180:
+                delta_ovr = 1
+                new_xp -= 180
+            elif new_xp <= -180:
+                delta_ovr = -1
+                new_xp += 180
+
+            if delta_ovr != 0:
+                new_ovr = _commit_player_ovr_change(db, p, delta_ovr, new_xp, focus=focus)
+                if new_ovr is not None:
+                    changed_names.append(f"{p['name']} ({new_ovr})")
+            else:
+                db.conn.execute("UPDATE players SET growth_xp = ? WHERE player_id = ?", (new_xp, p["player_id"]))
+
+        # Surface notable rival (or user) streak evolutions in the Press feed without spamming
+        if changed_names and (tid == user_tid or news_posted < 2):
+            sample = ", ".join(changed_names[:3])
+            if team_xp_base > 0:
+                db.add_news(
+                    season, round_num, "development",
+                    f"📈 Racha imparable de {t['name']} ({pts}/{max_pts} pts)",
+                    f"El gran momento sostenido de {t['name']} impulsa la media de sus figuras: {sample}."
+                )
+            else:
+                db.add_news(
+                    season, round_num, "development",
+                    f"📉 Crisis prolongada en {t['name']} ({pts}/{max_pts} pts)",
+                    f"La mala racha sostenida de {t['name']} pasa factura a sus jugadores: {sample}."
+                )
+            if tid != user_tid:
+                news_posted += 1
 
 
 def advance_round(db: CareerDB) -> Dict[str, Any]:
@@ -1014,6 +1189,10 @@ def advance_round(db: CareerDB) -> Dict[str, Any]:
     db.conn.execute("UPDATE players SET suspended_rounds = MAX(0, suspended_rounds - 1) WHERE suspended_rounds > 0")
     if features.get("fatigue"):
         db.conn.execute("UPDATE players SET stamina = MIN(100, stamina + 10) WHERE team_id > 0")
+
+    # Apply sustained team-consistency stat evolution for ALL clubs (every 2 rounds once >= 5 rounds played)
+    if features.get("development") and cur_round >= 5 and cur_round % 2 == 0:
+        _apply_team_consistency_evolution(db, season, cur_round)
 
     # Check if a Cup round just finished -> seed next Cup round!
     _check_cup_progression(db, season, cur_round)
@@ -1238,6 +1417,10 @@ def advance_to_next_season(db: CareerDB) -> Dict[str, Any]:
                 else:
                     db.conn.execute("UPDATE teams SET budget = budget + ? WHERE team_id = ?", (prize, tid))
 
+    # End-of-season consistency evolution across ALL clubs (champions, top scorers, promoted & relegated)
+    if features.get("development"):
+        _apply_end_of_season_evolution(db, season, standings_by_div, promoted_ids, relegated_ids)
+
     # Apply promotion / relegation swaps
     for tid in relegated_ids:
         db.conn.execute("UPDATE teams SET division_id = 2 WHERE team_id = ?", (tid,))
@@ -1319,6 +1502,68 @@ def advance_to_next_season(db: CareerDB) -> Dict[str, Any]:
 
 
 # ------------------------------------------------------------------ Transfers, Loans & Contracts (Master League)
+
+def _apply_end_of_season_evolution(
+    db: CareerDB,
+    season: int,
+    standings_by_div: Dict[int, List[Dict[str, Any]]],
+    promoted_ids: List[int],
+    relegated_ids: List[int],
+) -> None:
+    """Applies seasonal reward/decline to players of clubs with consistently strong or poor campaigns."""
+    promo_set = set(promoted_ids)
+    rel_set = set(relegated_ids)
+
+    for div_id, st in standings_by_div.items():
+        if not st:
+            continue
+        n = len(st)
+        # Golden Boot winner of each division gets +1 OVR in attacking attributes
+        top_sc = db.conn.execute(
+            "SELECT p.* FROM players p JOIN teams t ON p.team_id = t.team_id "
+            "WHERE t.division_id = ? AND p.goals >= 8 ORDER BY p.goals DESC, p.assists DESC LIMIT 1",
+            (div_id,),
+        ).fetchone()
+        if top_sc:
+            p = dict(top_sc)
+            new_ovr = _commit_player_ovr_change(db, p, 1, int(p["growth_xp"] or 0), focus="attack")
+            if new_ovr is not None:
+                t = db.get_team(p["team_id"])
+                db.add_news(
+                    season, 99, "development",
+                    f"🏅 Bota de Oro: {p['name']} sube a {new_ovr} OVR",
+                    f"Tras marcar {p['goals']} goles con {t['name'] if t else ''}, {p['name']} mejora sus estadísticas ofensivas."
+                )
+
+        for idx, row in enumerate(st):
+            tid = row["team_id"]
+            pj = max(1, row["pj"])
+            min_apps = max(6, pj // 2)
+            # Top 2 or promoted -> reward top performers
+            if idx < 2 or tid in promo_set:
+                db.conn.execute("UPDATE teams SET prestige = MIN(99, prestige + ?) WHERE team_id = ?", (3 if idx == 0 else 2, tid))
+                stars = db.conn.execute(
+                    "SELECT * FROM players WHERE team_id = ? AND matches_played >= ? AND age <= 30 "
+                    "ORDER BY (rating_sum / MAX(1, matches_played)) DESC LIMIT 4",
+                    (tid, min_apps),
+                ).fetchall()
+                for s in stars:
+                    p = dict(s)
+                    if (p["rating_sum"] / max(1, p["matches_played"])) >= 6.8:
+                        _commit_player_ovr_change(db, p, 1, int(p["growth_xp"] or 0), focus="balanced")
+            # Bottom 2 or relegated -> penalize underperforming regulars
+            elif idx >= n - 2 or tid in rel_set:
+                db.conn.execute("UPDATE teams SET prestige = MAX(20, prestige - 2) WHERE team_id = ?", (tid,))
+                strugglers = db.conn.execute(
+                    "SELECT * FROM players WHERE team_id = ? AND matches_played >= ? AND age >= 23 "
+                    "ORDER BY (rating_sum / MAX(1, matches_played)) ASC LIMIT 4",
+                    (tid, min_apps),
+                ).fetchall()
+                for s in strugglers:
+                    p = dict(s)
+                    if (p["rating_sum"] / max(1, p["matches_played"])) <= 6.35:
+                        _commit_player_ovr_change(db, p, -1, int(p["growth_xp"] or 0), focus="balanced")
+
 
 def _next_free_slot(db: CareerDB, team_id: int) -> int:
     used = {r["squad_slot"] for r in db.conn.execute("SELECT squad_slot FROM players WHERE team_id = ?", (team_id,)).fetchall()}

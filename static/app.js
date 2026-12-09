@@ -782,6 +782,10 @@ async function renderSquad() {
     if (p.injured_rounds > 0) statusBadges.push(`<span class="badge badge-red">LES ${p.injured_rounds}f</span>`);
     if (p.suspended_rounds > 0) statusBadges.push(`<span class="badge badge-gold">SUSP ${p.suspended_rounds}f</span>`);
     if (p.loan_from_team_id > 0) statusBadges.push(`<span class="badge badge-cyan">CED</span>`);
+    const diff = (p.ovr || 0) - (p.base_ovr || p.ovr || 0);
+    const diffBadge = diff > 0
+      ? ` <span title="Subió +${diff} OVR desde el inicio" style="color:#34d399;font-size:0.74rem;font-weight:800;">▲+${diff}</span>`
+      : (diff < 0 ? ` <span title="Bajó ${diff} OVR desde el inicio" style="color:#f87171;font-size:0.74rem;font-weight:800;">▼${diff}</span>` : "");
     return `
       <tr class="${sel ? "row-swap-selected" : ""}" style="cursor:pointer;" onclick="${canEdit ? `onPlayerSwapClick(${p.player_id})` : ""}">
         <td class="num">${isStarter ? `<span class="badge badge-green">XI</span>` : `<span class="muted">SUP</span>`}</td>
@@ -790,7 +794,7 @@ async function renderSquad() {
         <td>
           <strong>${esc(p.name)}</strong> ${statusBadges.join(" ")}
         </td>
-        <td class="num"><span class="ovr-pill ${ovrClass(p.ovr)}">${p.ovr}</span></td>
+        <td class="num"><span class="ovr-pill ${ovrClass(p.ovr)}">${p.ovr}</span>${diffBadge}</td>
         <td class="num">${p.age}</td>
         <td class="num">${formArrow(p.form)}</td>
         <td class="num">${p.stamina}%</td>
