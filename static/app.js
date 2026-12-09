@@ -1544,21 +1544,21 @@ async function renderBridge() {
           <div>
             <span class="muted">Estado de Kitserver 13:</span>
             ${ks.has_kitserver
-              ? `<span class="pill ${ks.dll_installed && ks.config_enabled ? "pill-green" : "pill-cyan"}">${ks.dll_installed && ks.config_enabled ? "✓ mlplus.dll instalado y activo (Opción B)" : "Kitserver detectado (mlplus.dll se instalará al lanzar)"}</span>`
+              ? `<span class="pill ${ks.dll_installed && ks.config_enabled && !ks.dll_outdated ? "pill-green" : "pill-cyan"}">${ks.dll_installed && ks.config_enabled ? (ks.dll_outdated ? "↻ mlplus.dll desactualizado (se actualizará automáticamente al lanzar)" : "✓ mlplus.dll v2 instalado y activo (Opción B + XInput)") : "Kitserver detectado (mlplus.dll se instalará al lanzar)"}</span>`
               : `<span class="pill pill-gold">Sin Kitserver — usará Opción A (inyector externo Win32)</span>`}
           </div>
           <div class="form-row">
             <label>Método de preselección / salto directo</label>
             <select id="br-direct-mode">
               <option value="auto" ${m.direct_mode === "auto" ? "selected" : ""}>Automático (Opción B Kitserver si existe; sino Opción A externa)</option>
-              <option value="kitserver" ${m.direct_mode === "kitserver" ? "selected" : ""}>Opción B — Módulo nativo Kitserver (mlplus.dll)</option>
+              <option value="kitserver" ${m.direct_mode === "kitserver" ? "selected" : ""}>Opción B — Módulo nativo Kitserver (mlplus.dll + hook XInput)</option>
               <option value="external" ${m.direct_mode === "external" ? "selected" : ""}>Opción A — Sin Kitserver (OPTION.bin + inyector externo Win32)</option>
               <option value="off" ${m.direct_mode === "off" ? "selected" : ""}>Desactivado (solo sincronizar EDIT.bin)</option>
             </select>
           </div>
           <label class="toggle">
             <input id="br-direct-autonav" type="checkbox" ${m.direct_auto_nav ? "checked" : ""} />
-            <span>Auto-navegar menús con teclado hasta la previa del partido (desmarcar si juegas con mando Xbox/PS para elegir bando con el mando)</span>
+            <span>Saltar menús automáticamente hasta el Pre-Partido (compatible con mando Xbox/XInput vía mlplus.dll y con teclado)</span>
           </label>
           <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:4px;">
             <button class="btn btn-primary btn-sm" onclick="saveDirectSettings()">Guardar Modo Directo</button>
@@ -1568,7 +1568,7 @@ async function renderBridge() {
             ` : ""}
           </div>
           <p class="muted" style="font-size:0.8rem;margin-top:4px;">
-            Al lanzar un partido, Master League+ escribe automáticamente tus dos clubes en <code>OPTION.bin</code> y en RAM (<code>mlplus.dll</code> o inyector externo) para que Exhibición abra con el Local y Visitante ya elegidos. Cuando abres PES 2013 fuera de Master League+, <code>mlplus.dll</code> queda inactivo y el juego arranca 100% normal.
+            Al lanzar un partido, Master League+ preselecciona tus clubes en <code>OPTION.bin</code> y en RAM, y <code>mlplus.dll</code> navega automáticamente Título → Menú Principal → Exhibición → Selección de bandos (tu mando en Local/Visita) → Selección de equipos hasta dejarte en el <strong>Menú Pre-Partido</strong>. Si abres PES 2013 manualmente fuera de la app, <code>mlplus.dll</code> queda completamente inactivo.
           </p>
         </div>
       </div>

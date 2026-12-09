@@ -412,7 +412,7 @@ class ManagerHandler(BaseHTTPRequestHandler):
                     "live_match": membridge.get_live_or_captured_match(),
                     "kitserver_mlplus": kitserver_mlplus_status(game_dir),
                     "direct_mode": meta.get("direct_mode", "auto"),
-                    "direct_auto_nav": meta.get("direct_auto_nav", "false") == "true",
+                    "direct_auto_nav": meta.get("direct_auto_nav", "true") == "true",
                 },
                 "features": features,
                 "divisions": divs,
@@ -881,7 +881,7 @@ class ManagerHandler(BaseHTTPRequestHandler):
             if body.get("launch_game"):
                 game_dir = db.get_meta("game_dir") or ""
                 direct_mode = db.get_meta("direct_mode", "auto") or "auto"
-                auto_nav = db.get_meta("direct_auto_nav", "false") == "true"
+                auto_nav = db.get_meta("direct_auto_nav", "true") == "true"
                 user_tid = int(db.get_meta("user_team_id", "0"))
                 h_id = int(res.get("home_team_id") or 0)
                 a_id = int(res.get("away_team_id") or 0)
@@ -891,7 +891,7 @@ class ManagerHandler(BaseHTTPRequestHandler):
                 chosen_direct = "off"
                 if h_id > 0 and a_id > 0 and direct_mode != "off":
                     if direct_mode == "kitserver" or (direct_mode == "auto" and ks_stat["has_kitserver"]):
-                        if not ks_stat["dll_installed"] or not ks_stat["config_enabled"]:
+                        if not ks_stat["dll_installed"] or not ks_stat["config_enabled"] or ks_stat.get("dll_outdated"):
                             install_kitserver_mlplus(game_dir)
                         write_kitserver_match_trigger(game_dir, h_id, a_id, user_side=user_side, auto_nav=auto_nav)
                         chosen_direct = "kitserver"

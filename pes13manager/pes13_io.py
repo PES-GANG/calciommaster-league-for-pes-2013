@@ -1073,7 +1073,7 @@ def bundled_mlplus_dll_path() -> str:
 def kitserver_mlplus_status(game_dir: str) -> Dict[str, Any]:
     ks = _kitserver_dir(game_dir)
     if not ks:
-        return {"has_kitserver": False, "kitserver_dir": "", "dll_installed": False, "config_enabled": False}
+        return {"has_kitserver": False, "kitserver_dir": "", "dll_installed": False, "config_enabled": False, "dll_outdated": False}
     dll_path = os.path.join(ks, "mlplus.dll")
     cfg_path = os.path.join(ks, "config.txt")
     cfg_enabled = False
@@ -1086,11 +1086,24 @@ def kitserver_mlplus_status(game_dir: str) -> Dict[str, Any]:
                 break
     except OSError:
         pass
+    dll_installed = os.path.isfile(dll_path)
+    dll_outdated = False
+    if dll_installed:
+        src = bundled_mlplus_dll_path()
+        if os.path.isfile(src):
+            try:
+                dll_outdated = (
+                    hashlib.sha256(open(dll_path, "rb").read()).hexdigest()
+                    != hashlib.sha256(open(src, "rb").read()).hexdigest()
+                )
+            except OSError:
+                dll_outdated = False
     return {
         "has_kitserver": True,
         "kitserver_dir": ks,
-        "dll_installed": os.path.isfile(dll_path),
+        "dll_installed": dll_installed,
         "config_enabled": cfg_enabled,
+        "dll_outdated": dll_outdated,
     }
 
 
@@ -1154,7 +1167,7 @@ def uninstall_kitserver_mlplus(game_dir: str) -> Tuple[bool, str]:
     return True, "Módulo mlplus.dll desinstalado limpiamente de Kitserver."
 
 
-def write_kitserver_match_trigger(game_dir: str, home_id: int, away_id: int, user_side: str = "home", auto_nav: bool = False) -> Optional[str]:
+def write_kitserver_match_trigger(game_dir: str, home_id: int, away_id: int, user_side: str = "home", auto_nav: bool = True) -> Optional[str]:
     ks = _kitserver_dir(game_dir)
     if not ks:
         return None

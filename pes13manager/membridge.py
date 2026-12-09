@@ -550,12 +550,18 @@ def _is_pid_foreground(pid: int) -> bool:
     return int(fg_pid.value) == pid
 
 
-def start_external_direct_match(home_id: int, away_id: int, user_side: str = "home", auto_nav: bool = False) -> None:
+ADDR_MODE_GROUP = 0x016F07E8     # u32: 0=Title, 1=MainMenu, 2=Options, 3=Exhibition
+ADDR_SCREEN_ID = 0x016F07F0      # u32: 0=Title, 2=MainMenu, 11=SideSelect, 18=TeamSelect/PreMatch
+ADDR_PREMATCH_FLAG_1 = 0x019ED880  # u32: 0 until Pre-Match menu loads, then 1
+ADDR_PREMATCH_FLAG_2 = 0x019ED90C  # u32: 0 until Pre-Match menu loads, then 1
+
+
+def start_external_direct_match(home_id: int, away_id: int, user_side: str = "home", auto_nav: bool = True) -> None:
     """Option A fallback (no Kitserver required): injects Home/Away into pes2013.exe v1.04 RAM
-    via WriteProcessMemory and optionally auto-navigates menus via hardware scan codes until Pre-Match.
+    via WriteProcessMemory and drives PES 2013's verified menu state machine until Pre-Match.
     """
     def _runner() -> None:
-        deadline = time.time() + 60.0
+        deadline = time.time() + 75.0
         pid = None
         while time.time() < deadline:
             pid = find_pes2013_pid()
@@ -567,42 +573,77 @@ def start_external_direct_match(home_id: int, away_id: int, user_side: str = "ho
 
         payload = struct.pack("<HH", int(home_id) & 0xFFFF, int(away_id) & 0xFFFF)
         injected = False
-        nav_step = 0
         start_t = time.time()
+        last_state = (999, 999)
+        state_entered = start_t
         last_key = 0.0
+        team_taps = 0
 
         while time.time() < deadline:
-            time.sleep(0.25)
+            time.sleep(0.15)
             cur_pid = find_pes2013_pid()
             if cur_pid != pid:
                 return
             try:
                 with Pes13Memory(pid, writable=True) as mem:
-                    confirmed = mem.read_u32(ADDR_HOME_TEAM_ID)
-                    if confirmed == int(home_id):
-                        return  # Pre-Match confirmed!
-                    for ptr_addr in (ADDR_MATCH_CFG_PTR_1, ADDR_MATCH_CFG_PTR_2):
-                        obj = mem.read_u32(ptr_addr)
-                        if obj and 0x00400000 <= obj < 0x7FFF0000:
-                            if mem.write_bytes(obj + 0x1E, payload):
-                                injected = True
+                    mode_group = mem.read_u32(ADDR_MODE_GROUP) or 0
+                    screen_id = mem.read_u32(ADDR_SCREEN_ID) or 0
+                    confirmed = mem.read_u32(ADDR_HOME_TEAM_ID) or 0xFFFF
+                    pre1 = mem.read_u32(ADDR_PREMATCH_FLAG_1) or 0
+                    pre2 = mem.read_u32(ADDR_PREMATCH_FLAG_2) or 0
+
+                    if screen_id != 18:
+                        for ptr_addr in (ADDR_MATCH_CFG_PTR_1, ADDR_MATCH_CFG_PTR_2):
+                            obj = mem.read_u32(ptr_addr)
+                            if obj and 0x00400000 <= obj < 0x7FFF0000:
+                                if mem.write_bytes(obj + 0x1E, payload):
+                                    injected = True
+
+                    if mode_group == 3 and screen_id == 18 and confirmed == int(home_id) and (pre1 != 0 or pre2 != 0):
+                        return  # Pre-Match reached!
             except Exception:
                 continue
 
-            if auto_nav and injected and (time.time() - start_t) >= 5.0 and (time.time() - last_key) >= 1.25:
-                if not _is_pid_foreground(pid):
-                    continue
-                if nav_step in (0, 1, 2):
-                    _send_scancode_ext(0x1C, False)  # Enter
-                elif nav_step == 3:
-                    _send_scancode_ext(0x4D if user_side == "away" else 0x4B, True)
-                    time.sleep(0.18)
+            if not auto_nav:
+                continue
+
+            now = time.time()
+            cur_state = (mode_group, screen_id)
+            if cur_state != last_state:
+                last_state = cur_state
+                state_entered = now
+
+            if mode_group == 2:
+                return  # User opened Options manually
+
+            if not _is_pid_foreground(pid):
+                continue
+
+            if mode_group == 0 or screen_id == 0:
+                if injected and (now - start_t) >= 3.0 and (now - last_key) >= 0.85:
                     _send_scancode_ext(0x1C, False)
-                elif nav_step <= 8:
+                    last_key = now
+            elif mode_group == 1 and screen_id == 2:
+                if (now - state_entered) >= 0.55 and (now - last_key) >= 0.90:
                     _send_scancode_ext(0x1C, False)
-                else:
+                    last_key = now
+            elif mode_group == 3 and screen_id == 11:
+                if (now - state_entered) >= 0.60 and (now - last_key) >= 1.10:
+                    if user_side != "none":
+                        _send_scancode_ext(0x4D if user_side == "away" else 0x4B, True)
+                        time.sleep(0.24)
+                    _send_scancode_ext(0x1C, False)
+                    last_key = time.time()
+            elif mode_group == 3 and screen_id == 18:
+                if team_taps >= 12:
                     return
-                nav_step += 1
-                last_key = time.time()
+                if (now - state_entered) >= 0.55 and (now - last_key) >= 0.70:
+                    _send_scancode_ext(0x1C, False)
+                    team_taps += 1
+                    last_key = now
+            elif mode_group in (1, 3):
+                if (now - state_entered) >= 0.60 and (now - last_key) >= 0.95:
+                    _send_scancode_ext(0x1C, False)
+                    last_key = now
 
     threading.Thread(target=_runner, name="mlplus-ext-directmatch", daemon=True).start()

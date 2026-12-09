@@ -44,10 +44,18 @@ Verificado en vivo el 8 dic 2026 mediante lectura `ReadProcessMemory` (solo lect
 - `+0x1C` (`u8`): Tarjetas amarillas (verificado con Enzo Roco `1` y Nicolás Meza `1`)
 - `+0x1D` (`u8`): Tarjetas rojas (verificado con expulsión de Nicolás Meza `1`, `0x0101` = `257`)
 
-## Preselección directa de Exhibición (`OPTION.bin` + `mlplus.dll`)
+## Preselección y salto directo al Pre-Partido (`OPTION.bin` + `mlplus.dll` v2)
+
+| Dirección | Tipo | Campo | Valores verificados |
+|---|---|---|---|
+| `0x016F07E8` | `u32` | Grupo de modo / escena | `0` = Título/Logos, `1` = Menú Principal (`TOP_MENU`), `2` = Opciones, `3` = Exhibición (`gmExhibition`) |
+| `0x016F07F0` | `u32` | Sub-pantalla activa | `0` = Título, `2` = Menú Principal, `11` (`0x0B`) = Selección de bandos, `18` (`0x12`) = Selección de equipos / Pre-Partido |
+| `0x019ED880` | `u32` | Bandera Pre-Partido #1 | `0` hasta Selección de equipos; pasa a `1` al cargar el menú Pre-Partido (*Partido / Estrategia / Uniforme / Estadio*) |
+| `0x019ED90C` | `u32` | Bandera Pre-Partido #2 | `0` hasta Selección de equipos; pasa a `1` en Pre-Partido |
+| `0x013F8484` | `IAT ptr` | `XINPUT9_1_0.dll!XInputGetState` | Hook temporal en la IAT de `pes2013.exe` usado por `mlplus.dll` para inyectar botones XInput (`A`, `START`, `DPAD_LEFT/RIGHT`) en el mando 1 y restaurado al instante de llegar a Pre-Partido |
 
 - **`OPTION.bin` (cifrado con el mismo esquema CRC16/CRC32/LCG que `EDIT.bin`)**:
   - `0x33E` (`u16`): último equipo **Local** usado en Exhibición (cargado en `*(0x019E8240)+0x1E` y `*(0x019E8244)+0x1E` al iniciar `pes2013.exe`).
   - `0x340` (`u16`): último equipo **Visitante** usado en Exhibición (cargado en `*(0x019E8240)+0x20` y `*(0x019E8244)+0x20`).
-- **Opción B (`mlplus.dll`, módulo Kitserver 13 x86)**: cargado por `kload.dll` vía `dll = mlplus` en `kitserver\config.txt`. Lee `kitserver\mlplus_match.txt` (`home_id`, `away_id`, `auto_nav`) y escribe en memoria ambos structs de configuración + opcionalmente avanza menús al entrar.
-- **Opción A (respaldo externo sin Kitserver)**: parchea temporalmente `OPTION.bin` (`0x33E`/`0x340`) antes de lanzar `pes2013.exe`, sincroniza `*(0x019E8240)`/`*(0x019E8244)` vía `WriteProcessMemory` y opcionalmente envía pulsaciones `SendInput` (solo si el usuario activa `auto_nav`). Tanto `EDIT.bin` como `OPTION.bin` y `mlplus_match.txt` se restauran automáticamente al cerrar `pes2013.exe`.
+- **Opción B (`mlplus.dll`, módulo Kitserver 13 x86)**: cargado por `kload.dll` vía `dll = mlplus` en `kitserver\config.txt`. Lee `kitserver\mlplus_match.txt` (`home`, `away`, `user_side`, `auto_nav`), mantiene ambos clubes en memoria, engancha `XInputGetState` en la IAT y conduce la máquina de estados real (`Título → Menú Principal → Selección de bandos → Selección de equipos → Pre-Partido`), con respaldo automático por teclado `SendInput` si no hay mando XInput conectado.
+- **Opción A (respaldo externo sin Kitserver)**: parchea temporalmente `OPTION.bin` (`0x33E`/`0x340`) antes de lanzar `pes2013.exe`, sincroniza `*(0x019E8240)`/`*(0x019E8244)` vía `WriteProcessMemory` y usa la misma máquina de estados vía `ReadProcessMemory` + `SendInput`. Tanto `EDIT.bin` como `OPTION.bin` y `mlplus_match.txt` se restauran automáticamente al cerrar `pes2013.exe`.
