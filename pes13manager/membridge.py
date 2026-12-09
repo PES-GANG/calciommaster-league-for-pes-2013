@@ -38,21 +38,23 @@ ADDR_AWAY_TEAM_ID = 0x015DFF90     # u32: Away club ID
 ADDR_HOME_STATS = 0x01A25220       # Team match stats block (stride 0x33C to Away)
 ADDR_AWAY_STATS = 0x01A2555C
 TEAM_STATS_STRIDE = 0x33C
-OFF_TEAM_GOALS = 0x00              # u32
+OFF_TEAM_GOALS_4H = 0x00           # 4 x u16: [1H, 2H, ET1, ET2] goals
 OFF_TEAM_SOT = 0x08                # u16 (shots on target)
 OFF_TEAM_SHOTS = 0x0E              # u16 (total shots)
+OFF_TEAM_YELLOWS = 0x1C            # u8 (yellow cards)
+OFF_TEAM_REDS = 0x1D               # u8 (red cards)
 OFF_TEAM_POSS_TICKS = 0x20         # u32 (possession ticks)
 OFF_PLAYER_ARRAY = 0x24            # 18 player slots, stride 0x2C (44 B), indexed by squad slot 0..17
 PLAYER_STAT_STRIDE = 0x2C
-OFF_PL_GOALS = 0x00                # u16
+OFF_PL_GOALS_4H = 0x00             # 4 x u16: [1H, 2H, ET1, ET2] goals
 OFF_PL_SOT = 0x08                  # u16
 OFF_PL_ASSISTS = 0x0C              # u16
 OFF_PL_SHOTS = 0x0E                # u16
 OFF_PL_FOULS = 0x14                # u16
-OFF_PL_YELLOWS = 0x1C              # u16 (mirrors team header +0x1C)
-OFF_PL_REDS = 0x1E                 # u16 (mirrors team header +0x1E)
+OFF_PL_YELLOWS = 0x1C              # u8 (mirrors team header +0x1C)
+OFF_PL_REDS = 0x1D                 # u8 (mirrors team header +0x1D)
 ADDR_RECENT_GOAL_MINS = 0x016F0BF0 # 4 x u8 (newest-first, 0xFF = empty)
-ADDR_RECENT_GOAL_PIDS = 0x016F0BF4 # 2 x u16 (newest-first player IDs)
+ADDR_RECENT_GOAL_PIDS = 0x016F0BF4 # up to 4 x u16 (newest-first player IDs)
 
 
 def session_backup_path(edit_path: str) -> str:
@@ -353,52 +355,62 @@ def read_live_match_raw() -> Optional[Dict[str, Any]]:
         with Pes13Memory(pid, writable=False) as mem:
             h_tid = mem.read_u32(ADDR_HOME_TEAM_ID) or 0
             a_tid = mem.read_u32(ADDR_AWAY_TEAM_ID) or 0
-            h_goals = mem.read_u32(ADDR_HOME_STATS + OFF_TEAM_GOALS)
-            a_goals = mem.read_u32(ADDR_AWAY_STATS + OFF_TEAM_GOALS)
-            h_sot = mem.read_u16(ADDR_HOME_STATS + OFF_TEAM_SOT) or 0
-            a_sot = mem.read_u16(ADDR_AWAY_STATS + OFF_TEAM_SOT) or 0
-            h_shots = mem.read_u16(ADDR_HOME_STATS + OFF_TEAM_SHOTS) or 0
-            a_shots = mem.read_u16(ADDR_AWAY_STATS + OFF_TEAM_SHOTS) or 0
-            h_poss_t = mem.read_u32(ADDR_HOME_STATS + OFF_TEAM_POSS_TICKS) or 0
-            a_poss_t = mem.read_u32(ADDR_AWAY_STATS + OFF_TEAM_POSS_TICKS) or 0
+            h_hdr = mem.read_bytes(ADDR_HOME_STATS, 0x24)
+            a_hdr = mem.read_bytes(ADDR_AWAY_STATS, 0x24)
+            if not h_hdr or not a_hdr or len(h_hdr) < 0x24 or len(a_hdr) < 0x24:
+                return None
 
-            if h_goals is None or a_goals is None or h_goals > 30 or a_goals > 30:
+            h_g_parts = struct.unpack_from("<4H", h_hdr, OFF_TEAM_GOALS_4H)
+            a_g_parts = struct.unpack_from("<4H", a_hdr, OFF_TEAM_GOALS_4H)
+            if any(x > 30 for x in h_g_parts) or any(x > 30 for x in a_g_parts):
+                return None
+            h_goals = sum(h_g_parts)
+            a_goals = sum(a_g_parts)
+            h_sot = struct.unpack_from("<H", h_hdr, OFF_TEAM_SOT)[0]
+            a_sot = struct.unpack_from("<H", a_hdr, OFF_TEAM_SOT)[0]
+            h_shots = struct.unpack_from("<H", h_hdr, OFF_TEAM_SHOTS)[0]
+            a_shots = struct.unpack_from("<H", a_hdr, OFF_TEAM_SHOTS)[0]
+            h_poss_t = struct.unpack_from("<I", h_hdr, OFF_TEAM_POSS_TICKS)[0]
+            a_poss_t = struct.unpack_from("<I", a_hdr, OFF_TEAM_POSS_TICKS)[0]
+
+            if h_goals > 30 or a_goals > 30:
                 return None
 
             tot_t = h_poss_t + a_poss_t
             in_match = (h_tid > 0 and a_tid > 0 and (tot_t > 0 or h_goals > 0 or a_goals > 0 or h_shots > 0 or a_shots > 0))
             h_poss = int(round(100.0 * h_poss_t / tot_t)) if tot_t > 0 else 50
 
-            # Per-slot goals, assists, shots, yellow & red cards (slots 0..17)
+            # Per-slot goals (sum of 1H+2H+ET1+ET2), assists, shots, u8 yellow & u8 red cards (slots 0..17)
             home_slots = []
             away_slots = []
             for side_base, target_list in ((ADDR_HOME_STATS, home_slots), (ADDR_AWAY_STATS, away_slots)):
                 for slot in range(18):
-                    rec = mem.read_bytes(side_base + OFF_PLAYER_ARRAY + slot * PLAYER_STAT_STRIDE, 0x22)
-                    if not rec or len(rec) < 0x20:
+                    rec = mem.read_bytes(side_base + OFF_PLAYER_ARRAY + slot * PLAYER_STAT_STRIDE, 0x20)
+                    if not rec or len(rec) < 0x1E:
                         continue
-                    g = struct.unpack_from("<H", rec, OFF_PL_GOALS)[0]
+                    g_parts = struct.unpack_from("<4H", rec, OFF_PL_GOALS_4H)
+                    g = sum(g_parts) if all(x < 20 for x in g_parts) else 0
                     ast = struct.unpack_from("<H", rec, OFF_PL_ASSISTS)[0]
                     sh = struct.unpack_from("<H", rec, OFF_PL_SHOTS)[0]
-                    yel = struct.unpack_from("<H", rec, OFF_PL_YELLOWS)[0]
-                    red = struct.unpack_from("<H", rec, OFF_PL_REDS)[0]
+                    yel = rec[OFF_PL_YELLOWS]
+                    red = rec[OFF_PL_REDS]
                     if (0 < g < 20) or (0 < ast < 20) or (0 < yel < 5) or (0 < red < 3):
                         target_list.append({
                             "slot": slot,
                             "goals": g if g < 20 else 0,
                             "assists": ast if ast < 20 else 0,
                             "shots": sh if sh < 50 else 0,
-                            "yellows": yel if yel < 5 else 0,
-                            "reds": red if red < 3 else 0,
+                            "yellows": int(yel) if yel < 5 else 0,
+                            "reds": int(red) if red < 3 else 0,
                         })
 
             # Recent goal minutes & player IDs (0x016F0BF0)
             recent_goals = []
             mins_b = mem.read_bytes(ADDR_RECENT_GOAL_MINS, 4) or b""
-            pids_b = mem.read_bytes(ADDR_RECENT_GOAL_PIDS, 4) or b""
-            if len(mins_b) == 4 and len(pids_b) == 4:
-                p0, p1 = struct.unpack("<HH", pids_b)
-                for m_val, pid_val in ((mins_b[0], p0), (mins_b[1], p1)):
+            pids_b = mem.read_bytes(ADDR_RECENT_GOAL_PIDS, 8) or b""
+            if len(mins_b) == 4 and len(pids_b) == 8:
+                pids = struct.unpack("<4H", pids_b)
+                for m_val, pid_val in zip(mins_b, pids):
                     if m_val != 0xFF and 1 <= m_val <= 130 and pid_val > 0:
                         recent_goals.append({"minute": int(m_val), "player_id": int(pid_val)})
 

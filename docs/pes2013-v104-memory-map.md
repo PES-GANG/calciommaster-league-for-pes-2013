@@ -19,17 +19,23 @@ Verificado en vivo el 8 dic 2026 mediante lectura `ReadProcessMemory` (solo lect
 
 | Offset | Tipo | Campo |
 |---|---|---|
-| `+0x00` | `u32` | Goles |
+| `+0x00` | `u16` | Goles 1.er tiempo |
+| `+0x02` | `u16` | Goles 2.º tiempo |
+| `+0x04` | `u16` | Goles 1.er tiempo prórroga |
+| `+0x06` | `u16` | Goles 2.º tiempo prórroga *(Total = suma de los 4 `u16`)* |
 | `+0x08` | `u16` | Tiros al arco |
 | `+0x0E` | `u16` | Tiros totales |
+| `+0x14` | `u16` | Faltas cometidas |
+| `+0x1C` | `u8` | Tarjetas amarillas del equipo |
+| `+0x1D` | `u8` | Tarjetas rojas del equipo |
 | `+0x20` | `u32` | Ticks de posesión (`% = round(100 * H / (H + A))`) |
 | `+0x24` | `18 × 0x2C` | Arreglo por jugador (índice = casillero del plantel `0..17`) |
 
 ### Registro por jugador (44 bytes, stride `0x2C`, espejo exacto del bloque de equipo)
-- `+0x00` (`u16`): Goles del jugador
+- `+0x00..+0x07` (`4 × u16`): Goles del jugador `[1T, 2T, Prórroga 1T, Prórroga 2T]` (verificado con doblete 1T+2T de Ronnie Fernández)
 - `+0x08` (`u16`): Tiros al arco
 - `+0x0C` (`u16`): Asistencias
 - `+0x0E` (`u16`): Tiros totales
 - `+0x14` (`u16`): Faltas cometidas
-- `+0x1C` (`u16`): Tarjetas amarillas (verificado con amarilla a Nicolás Meza, casillero 6)
-- `+0x1E` (`u16`): Tarjetas rojas
+- `+0x1C` (`u8`): Tarjetas amarillas (verificado con Enzo Roco `1` y Nicolás Meza `1`)
+- `+0x1D` (`u8`): Tarjetas rojas (verificado con expulsión de Nicolás Meza `1`, `0x0101` = `257`)
