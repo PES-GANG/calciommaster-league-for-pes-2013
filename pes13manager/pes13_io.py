@@ -9,6 +9,7 @@ import binascii
 import glob
 import hashlib
 import io
+import ctypes
 import os
 import re
 import shutil
@@ -1022,7 +1023,21 @@ def launch_pes2013(game_dir: str) -> Tuple[bool, str]:
     if is_pes2013_running():
         return True, "PES 2013 ya está en ejecución."
     try:
-        subprocess.Popen([exe], cwd=game_dir)
+        env = dict(os.environ)
+        ks = _kitserver_dir(game_dir)
+        if ks:
+            # kserv.dll needs libpng13/zlib1, which ship inside kitserver\ where Windows does not look
+            for name in ("libpng13.dll", "zlib1.dll"):
+                src, dst = os.path.join(ks, name), os.path.join(game_dir, name)
+                if os.path.isfile(src) and not os.path.isfile(dst):
+                    try:
+                        shutil.copy2(src, dst)
+                    except OSError:
+                        pass
+            env["PATH"] = ks + os.pathsep + env.get("PATH", "")
+        if os.name == "nt":
+            ctypes.windll.kernel32.SetDllDirectoryW(None)  # do not leak PyInstaller's DLL folder to the game
+        subprocess.Popen([exe], cwd=game_dir, env=env)
         return True, "PES 2013 iniciado correctamente."
     except Exception as e:
         return False, f"Error al iniciar PES 2013: {e}"
@@ -1167,7 +1182,7 @@ def uninstall_kitserver_mlplus(game_dir: str) -> Tuple[bool, str]:
     return True, "Módulo mlplus.dll desinstalado limpiamente de Kitserver."
 
 
-def write_kitserver_match_trigger(game_dir: str, home_id: int, away_id: int, user_side: str = "home", auto_nav: bool = True) -> Optional[str]:
+def write_kitserver_match_trigger(game_dir: str, home_id: int, away_id: int, user_side: str = "home", pad_nav: bool = False) -> Optional[str]:
     ks = _kitserver_dir(game_dir)
     if not ks:
         return None
@@ -1178,7 +1193,7 @@ def write_kitserver_match_trigger(game_dir: str, home_id: int, away_id: int, use
             f"home={int(home_id)}\n"
             f"away={int(away_id)}\n"
             f"user_side={user_side}\n"
-            f"auto_nav={1 if auto_nav else 0}\n"
+            f"pad_nav={1 if pad_nav else 0}\n"
         )
     return trig
 

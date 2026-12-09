@@ -66,6 +66,10 @@ Verificado en vivo el 8 dic 2026 mediante lectura `ReadProcessMemory` (solo lect
 ## Corrección v0.1.12
 - Flujo real: `3/11` bandos → `3/15` selección de equipos → `3/18` **Pre-Partido** (estadio/pelota) → `1/1` partido. En `3/18` no se aprieta nada; las banderas pre-partido quedaron en 0.
 
+## v0.1.13
+- `kserv.dll` depende de `libpng13.dll` y `zlib1.dll`; si solo están en `kitserver\\`, el log muestra `kserv ... ERROR!` y no cargan los uniformes. Se copian junto a `pes2013.exe`.
+- `mlplus.dll` v3 (C, `mlplus_dll/mlplus.c`) simula el mando por DirectInput y XInput en `1/0` (B), `3/11` (cruceta + A) y `3/15` (A). Sin verificar en el juego.
+
 ## Teclas de menú (`settings.dat`) — v0.1.10
 - Confirmar en los menús es la acción **Cruz** del teclado (por defecto la tecla **X**), no Enter; con Enter el salto se quedaba en el título.
 - En `Documents\\KONAMI\\Pro Evolution Soccer 2013\\settings.dat`, tras el GUID `GUID_SysKeyboard` vienen entradas de 4 bytes `[0, DIK, eje, acción]`; acción `2` = Cruz, `8`/`9` = Start/Select.

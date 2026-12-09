@@ -587,7 +587,7 @@ def read_menu_keys(settings_path: str) -> Dict[str, int]:
     After the SysKeyboard GUID come 4-byte entries [0, dik_code, axis, action]. Actions 0..9 are
     triangle, circle, CROSS (menu confirm), square, ..., 8/9 = start/select. Enter is NOT confirm.
     """
-    keys = {"cross": 0x2D, "start": 0x2F, "select": 0x30}  # defaults: X, V, B
+    keys = {"cross": 0x2D, "circle": 0x20, "start": 0x2F, "select": 0x30}  # defaults: X, D, V, B
     try:
         with open(settings_path, "rb") as f:
             data = f.read()
@@ -596,7 +596,7 @@ def read_menu_keys(settings_path: str) -> Dict[str, int]:
     base = data.find(_KEYBOARD_GUID)
     if base < 0:
         return keys
-    for name, action in (("cross", 2), ("start", 8), ("select", 9)):
+    for name, action in (("circle", 1), ("cross", 2), ("start", 8), ("select", 9)):
         entry = data[base + 16 + 4 * action: base + 20 + 4 * action]
         if len(entry) == 4 and entry[3] == action and 0 < entry[1] < 0xFF:
             keys[name] = entry[1]
@@ -631,6 +631,7 @@ def start_external_direct_match(
     auto_nav: bool = True,
     settings_path: str = "",
     log_path: str = "",
+    pad_by_dll: bool = False,
 ) -> None:
     """Injects Home/Away into pes2013.exe v1.04 RAM
     via WriteProcessMemory and drives PES 2013's verified menu state machine until Pre-Match.
@@ -723,7 +724,11 @@ def start_external_direct_match(
 
             if mode_group == 0 or screen_id == 0:
                 if injected and (now - start_t) >= 3.0 and (now - last_key) >= 0.85:
-                    cycle = (keys["cross"], keys["start"], keys["cross"], keys["select"], 0x1C)
+                    # the failed-online notice (mode 1, screen 0) is dismissed with circle / B
+                    if mode_group == 1:
+                        cycle = (keys["circle"], keys["cross"])
+                    else:
+                        cycle = (keys["cross"], keys["circle"], keys["start"], keys["cross"], keys["select"])
                     _tap_dik(cycle[title_taps % len(cycle)])
                     title_taps += 1
                     last_key = now
@@ -738,13 +743,15 @@ def start_external_direct_match(
                     last_key = now
             elif mode_group == 3 and screen_id == 11:
                 if pad:
-                    continue  # the player picks the side with the gamepad; resume on the next screen
+                    continue  # side is picked on the gamepad (by mlplus.dll, or by the player)
                 if (now - state_entered) >= 0.60 and (now - last_key) >= 1.10:
                     if user_side != "none":
                         _send_scancode_ext(0x4D if user_side == "away" else 0x4B, True)
                         time.sleep(0.24)
                     _tap_dik(keys["cross"])
                     last_key = time.time()
+            elif mode_group == 3 and screen_id == 15 and pad_by_dll:
+                continue  # mlplus.dll confirms with the gamepad; two senders could kick off the match
             elif mode_group in (1, 3):
                 if (now - state_entered) >= 0.60 and (now - last_key) >= 0.95:
                     _tap_dik(keys["cross"])

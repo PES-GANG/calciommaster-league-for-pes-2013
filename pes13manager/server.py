@@ -889,12 +889,14 @@ class ManagerHandler(BaseHTTPRequestHandler):
 
                 ks_stat = kitserver_mlplus_status(game_dir)
                 chosen_direct = "off"
+                pad_by_dll = False
                 if h_id > 0 and a_id > 0 and direct_mode != "off":
                     if direct_mode == "kitserver" or (direct_mode == "auto" and ks_stat["has_kitserver"]):
                         if not ks_stat["dll_installed"] or not ks_stat["config_enabled"] or ks_stat.get("dll_outdated"):
                             install_kitserver_mlplus(game_dir)
-                        # the DLL only pins the teams; key presses are sent by the app with the real bindings
-                        write_kitserver_match_trigger(game_dir, h_id, a_id, user_side=user_side, auto_nav=False)
+                        # the DLL pins the teams and drives the gamepad; the app sends the keyboard presses
+                        pad_by_dll = auto_nav and membridge.is_gamepad_connected()
+                        write_kitserver_match_trigger(game_dir, h_id, a_id, user_side=user_side, pad_nav=pad_by_dll)
                         chosen_direct = "kitserver"
                     elif direct_mode in ("external", "auto"):
                         chosen_direct = "external"
@@ -906,6 +908,7 @@ class ManagerHandler(BaseHTTPRequestHandler):
                         h_id, a_id, user_side=user_side, auto_nav=auto_nav,
                         settings_path=os.path.join(user_dir, "settings.dat"),
                         log_path=os.path.join(game_dir, "kitserver", "log", "mlplus_nav.log"),
+                        pad_by_dll=pad_by_dll,
                     )
                 res["launch_ok"] = ok
                 res["direct_used"] = chosen_direct

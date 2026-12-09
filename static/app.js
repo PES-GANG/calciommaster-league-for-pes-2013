@@ -829,11 +829,15 @@ async function renderSquad() {
     const isSel = state.selectedPitchSlot === idx || state.swapSelectedPlayerId === p.player_id;
     const stamColor = p.stamina >= 80 ? "#22c55e" : (p.stamina >= 65 ? "#f59e0b" : "#ef4444");
     const emphCls = idx === 0 ? "gk" : `emph-${slot.emphasis ?? 1}`;
+    const tired = p.stamina < 100 ? `<span class="fatigue-chip ${fatigueClass(p.stamina)}">-${100 - p.stamina}</span>` : "";
     return `
       <div class="pitch-node ${isSel ? "selected" : ""}" data-slot="${idx}" data-pid="${p.player_id}"
            style="top:${topPct}%;left:${leftPct}%;"
            onpointerdown="onPitchNodePointerDown(event, ${idx}, ${p.player_id})"
-           title="${esc(p.name)} (${slot.pos}, OVR ${p.ovr}, Resistencia ${p.stamina}%) — Arrastra para mover en cancha">
+           oncontextmenu="onPitchContextMenu(event, ${idx})"
+           ondragover="onSquadDragOver(event)" ondragleave="onSquadDragLeave(event)" ondrop="onSquadDrop(event, ${p.player_id})"
+           title="${esc(p.name)} (${slot.pos}, OVR ${p.ovr}, Resistencia ${p.stamina}%) — Arrastra para mover; suéltalo sobre otro para intercambiar; clic derecho para la posición">
+        ${tired}
         ${renderNodeArrowsSvg(slot.arrows || 0)}
         <div class="node-circle ${emphCls} ${unavail ? "unavail" : ""}" style="z-index:2;">
           ${p.ovr}
@@ -934,8 +938,10 @@ async function renderSquad() {
       : (diff < 0 ? ` <span title="Bajó ${diff} OVR desde el inicio" style="color:#f87171;font-size:0.74rem;font-weight:800;">▼${diff}</span>` : "");
     const posShown = isStarter && data.formation[idx] ? data.formation[idx].pos : p.reg_pos;
     return `
-      <tr class="${sel ? "row-swap-selected" : ""}" style="cursor:pointer;" onclick="${canEdit ? `onPlayerSwapClick(${p.player_id}, ${isStarter ? idx : -1})` : ""}">
-        <td class="num">${isStarter ? `<span class="badge badge-green">XI</span>` : `<span class="muted">SUP</span>`}</td>
+      <tr class="squad-row ${isStarter ? "row-starter" : "row-bench"} ${sel ? "row-swap-selected" : ""}" data-pid="${p.player_id}"
+          ${canEdit ? `draggable="true" ondragstart="onSquadDragStart(event, ${p.player_id})" ondragover="onSquadDragOver(event)" ondragleave="onSquadDragLeave(event)" ondrop="onSquadDrop(event, ${p.player_id})"` : ""}
+          onclick="${canEdit ? `onPlayerSwapClick(${p.player_id}, ${isStarter ? idx : -1})` : ""}">
+        <td class="num">${isStarter ? `<span class="badge badge-green">${idx + 1}</span>` : `<span class="muted">S${idx - 10}</span>`}</td>
         <td class="num">${p.shirt_number || "-"}</td>
         <td><span class="pos-tag pos-${posGroup(posShown)}">${esc(posShown)}</span></td>
         <td>
@@ -944,7 +950,7 @@ async function renderSquad() {
         <td class="num"><span class="ovr-pill ${ovrClass(p.ovr)}">${p.ovr}</span>${diffBadge}</td>
         <td class="num">${p.age}</td>
         <td class="num">${formArrow(p.form)}</td>
-        <td class="num">${p.stamina}%</td>
+        <td class="num">${p.stamina < 100 ? `<span class="fatigue-chip static ${fatigueClass(p.stamina)}" title="Resistencia ${p.stamina}%">Fatiga ${100 - p.stamina}%</span>` : `<span class="muted">—</span>`}</td>
         <td class="num">${p.goals}/${p.assists}</td>
         <td onclick="event.stopPropagation()">
           <button class="btn btn-ghost btn-sm" onclick="openPlayerModal(${p.player_id})">Ficha</button>
@@ -980,7 +986,7 @@ async function renderSquad() {
         <div style="margin-top:10px;padding:8px 12px;border-radius:8px;background:rgba(245,158,11,0.16);border:1px solid #f59e0b;display:flex;justify-content:space-between;align-items:center;">
           <span>⇄ Haz clic en otro jugador (de la lista o cancha) para intercambiarlo con <strong>${esc(swapPlayerObj.name)}</strong></span>
           <button class="btn btn-ghost btn-sm" onclick="state.swapSelectedPlayerId=null;renderSquad()">Cancelar</button>
-        </div>` : (canEdit ? `<div class="muted" style="margin-top:8px;font-size:0.8rem;">💡 <strong>Arrastra</strong> jugadores en la cancha para moverlos · <strong>Clic en cancha</strong> para editar posición, énfasis, flechas y marca · <strong>2 clics en la tabla</strong> para intercambiar titular/suplente.</div>` : "")}
+        </div>` : (canEdit ? `<div class="muted" style="margin-top:8px;font-size:0.8rem;">💡 <strong>Arrastra</strong> en la cancha para mover · <strong>suelta un jugador sobre otro</strong> (cancha o listas) para intercambiarlos · <strong>clic derecho</strong> en la cancha para elegir la posición.</div>` : "")}
     </div>
 
     <div class="squad-layout">
@@ -1005,25 +1011,103 @@ async function renderSquad() {
         </div>
       </div>
 
-      <div class="panel" style="padding:14px;">
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th class="num">Rol</th><th class="num">#</th><th>Pos</th><th>Jugador</th><th class="num">OVR</th><th class="num">Edad</th><th class="num">For</th><th class="num">Res</th><th class="num">G/A</th><th></th></tr>
-            </thead>
-            <tbody>
-              ${starters.map((p, i) => renderPlayerRow(p, i, true)).join("")}
-              ${bench.map((p, i) => renderPlayerRow(p, i + 11, false)).join("")}
-            </tbody>
-          </table>
+      <div>
+        <div class="panel squad-block starters" style="padding:14px;margin-bottom:14px;">
+          <h3 class="squad-title">11 inicial</h3>
+          ${squadTable(starters.map((p, i) => renderPlayerRow(p, i, true)).join(""))}
+        </div>
+        <div class="panel squad-block subs" style="padding:14px;">
+          <h3 class="squad-title">Suplentes (${bench.length})</h3>
+          ${squadTable(bench.map((p, i) => renderPlayerRow(p, i + 11, false)).join(""))}
         </div>
       </div>
     </div>
   `;
 }
 
+function squadTable(rows) {
+  return `<div class="table-wrap"><table>
+    <thead><tr><th class="num">Nº</th><th class="num">#</th><th>Pos</th><th>Jugador</th><th class="num">OVR</th><th class="num">Edad</th><th class="num">For</th><th class="num">Fatiga</th><th class="num">G/A</th><th></th></tr></thead>
+    <tbody>${rows}</tbody></table></div>`;
+}
+
+function fatigueClass(stamina) {
+  return stamina >= 80 ? "low" : (stamina >= 65 ? "mid" : "high");
+}
+
+// ---- Drag & drop between squad rows and pitch nodes
+async function swapPlayers(a, b) {
+  if (!a || !b || a === b) return;
+  state.swapSelectedPlayerId = null;
+  try {
+    await api(`/api/careers/${state.careerId}/squad/swap`, {
+      method: "POST",
+      body: JSON.stringify({ team_id: state.squadTeamId, player_a: a, player_b: b }),
+    });
+    renderSquad();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+function onSquadDragStart(ev, pid) {
+  ev.dataTransfer.effectAllowed = "move";
+  ev.dataTransfer.setData("text/plain", String(pid));
+}
+function onSquadDragOver(ev) {
+  if (!state._lastSquadData?.is_editable) return;
+  ev.preventDefault();
+  ev.currentTarget.classList.add("drop-target");
+}
+function onSquadDragLeave(ev) {
+  ev.currentTarget.classList.remove("drop-target");
+}
+function onSquadDrop(ev, pid) {
+  ev.preventDefault();
+  ev.currentTarget.classList.remove("drop-target");
+  swapPlayers(Number(ev.dataTransfer.getData("text/plain")), pid);
+}
+
+// ---- Right click on the board: pick the tactical position
+const POS_SPOT = {
+  CWP: [6, 50], CB: [10, 50], LB: [13, 12], RB: [13, 88], DMF: [18, 50], CMF: [24, 50],
+  LMF: [26, 12], RMF: [26, 88], AMF: [31, 50], LWF: [40, 14], RWF: [40, 86], SS: [38, 50], CF: [43, 50],
+};
+function closePosMenu() {
+  document.getElementById("pos-menu")?.remove();
+}
+function onPitchContextMenu(ev, slotIdx) {
+  ev.preventDefault();
+  closePosMenu();
+  const data = state._lastSquadData;
+  if (!data?.is_editable || slotIdx === 0) return;
+  state.selectedPitchSlot = slotIdx;
+  const cur = data.formation[slotIdx] || {};
+  const menu = document.createElement("div");
+  menu.id = "pos-menu";
+  menu.className = "pos-menu";
+  for (const pos of (data.positions_list || []).filter(x => x !== "GK")) {
+    const b = document.createElement("button");
+    b.textContent = pos;
+    b.className = `pos-tag pos-${posGroup(pos)}${pos === cur.pos ? " current" : ""}`;
+    b.onclick = () => {
+      closePosMenu();
+      const [depth, spotW] = POS_SPOT[pos] || [cur.depth, cur.width];
+      // central roles keep the player's side so two CBs do not stack on top of each other
+      const width = spotW === 50 ? Math.max(28, Math.min(72, cur.width ?? 50)) : spotW;
+      updatePitchSlotField(slotIdx, { pos_name: pos, depth, width });
+    };
+    menu.appendChild(b);
+  }
+  document.body.appendChild(menu);
+  menu.style.left = Math.min(ev.clientX, window.innerWidth - menu.offsetWidth - 8) + "px";
+  menu.style.top = Math.min(ev.clientY, window.innerHeight - menu.offsetHeight - 8) + "px";
+}
+document.addEventListener("pointerdown", (e) => { if (!e.target.closest("#pos-menu")) closePosMenu(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePosMenu(); });
+
 // Drag & drop on 2D pitch (with click fallback to select starter or complete swap)
 function onPitchNodePointerDown(ev, slotIdx, pid) {
+  if (ev.button !== 0) return;
   ev.preventDefault();
   const data = state._lastSquadData;
   const canEdit = data?.is_editable;
@@ -1042,7 +1126,7 @@ function onPitchNodePointerDown(ev, slotIdx, pid) {
   let curWidth = data.formation[slotIdx]?.width ?? 50;
 
   const onMove = (e) => {
-    if (!canEdit || slotIdx === 0) return;
+    if (!canEdit) return;
     const dx = e.clientX - startX;
     const dy = e.clientY - startY;
     if (!moved && Math.hypot(dx, dy) < 5) return;
@@ -1057,10 +1141,17 @@ function onPitchNodePointerDown(ev, slotIdx, pid) {
     curDepth = Math.max(3, Math.min(48, Math.round(((92 - yPct) / 78) * 48)));
   };
 
-  const onUp = async () => {
+  const onUp = async (e) => {
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
     nodeEl.classList.remove("dragging");
+    if (moved && canEdit) {
+      const target = document.elementsFromPoint(e.clientX, e.clientY)
+        .map(x => x.closest(".pitch-node, .squad-row"))
+        .find(x => x && x !== nodeEl && Number(x.dataset.pid) !== pid);
+      if (target) return swapPlayers(pid, Number(target.dataset.pid));
+      if (slotIdx === 0) return renderSquad(); // the keeper keeps his spot
+    }
     state.selectedPitchSlot = slotIdx;
     if (moved && canEdit && slotIdx > 0) {
       await updatePitchSlotField(slotIdx, { depth: curDepth, width: curWidth });
@@ -1544,7 +1635,7 @@ async function renderBridge() {
           <div>
             <span class="muted">Estado de Kitserver 13:</span>
             ${ks.has_kitserver
-              ? `<span class="pill ${ks.dll_installed && ks.config_enabled && !ks.dll_outdated ? "pill-green" : "pill-cyan"}">${ks.dll_installed && ks.config_enabled ? (ks.dll_outdated ? "↻ mlplus.dll desactualizado (se actualizará automáticamente al lanzar)" : "✓ mlplus.dll v2 instalado y activo (Opción B + XInput)") : "Kitserver detectado (mlplus.dll se instalará al lanzar)"}</span>`
+              ? `<span class="pill ${ks.dll_installed && ks.config_enabled && !ks.dll_outdated ? "pill-green" : "pill-cyan"}">${ks.dll_installed && ks.config_enabled ? (ks.dll_outdated ? "↻ mlplus.dll desactualizado (se actualizará automáticamente al lanzar)" : "✓ mlplus.dll v3 instalado y activo (Opción B + XInput)") : "Kitserver detectado (mlplus.dll se instalará al lanzar)"}</span>`
               : `<span class="pill pill-gold">Sin Kitserver — usará Opción A (inyector externo Win32)</span>`}
           </div>
           <div class="form-row">

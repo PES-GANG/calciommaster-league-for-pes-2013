@@ -139,7 +139,7 @@ def run_tests() -> None:
             assert ok_ins
             st1_ks = pes13_io.kitserver_mlplus_status(fake_game)
             assert st1_ks["has_kitserver"] and st1_ks["dll_installed"] and st1_ks["config_enabled"]
-            trig_path = pes13_io.write_kitserver_match_trigger(fake_game, 2244, 2240, auto_nav=False)
+            trig_path = pes13_io.write_kitserver_match_trigger(fake_game, 2244, 2240, pad_nav=False)
             assert trig_path and os.path.isfile(trig_path)
             pes13_io.clear_kitserver_match_trigger(fake_game)
             assert not os.path.isfile(trig_path)

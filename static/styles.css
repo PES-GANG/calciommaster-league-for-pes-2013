@@ -371,3 +371,23 @@ tr.row-user td { background: rgba(16,185,129,0.11); font-weight: 600; }
 .stat-card { background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
 .stat-card .lbl { font-size: 0.78rem; color: var(--muted); font-weight: 600; }
 .stat-card .val { font-size: 1.3rem; font-weight: 800; margin-top: 4px; }
+
+/* Starting XI vs substitutes, fatigue, drag & drop, position menu */
+.squad-title { margin: 0 0 8px; font-size: 0.95rem; text-transform: uppercase; letter-spacing: 0.6px; }
+.squad-block.starters { border-color: var(--accent); border-width: 2px; }
+.squad-block.starters .squad-title { color: var(--accent); }
+.squad-block.subs { background: #0e1624; border-style: dashed; }
+.squad-block.subs .squad-title { color: var(--muted); }
+.squad-block.starters tr.row-starter td { background: rgba(16,185,129,0.07); }
+.squad-block.subs td { opacity: 0.85; }
+.squad-row[draggable="true"] { cursor: grab; }
+.squad-row.drop-target td { background: rgba(56,189,248,0.28) !important; }
+.pitch-node.drop-target .node-circle { box-shadow: 0 0 0 4px var(--cyan); }
+.fatigue-chip { position: absolute; top: -6px; right: -8px; z-index: 5; font-size: 0.66rem; font-weight: 800; padding: 1px 5px; border-radius: 8px; color: #10131a; white-space: nowrap; }
+.fatigue-chip.static { position: static; display: inline-block; font-size: 0.74rem; }
+.fatigue-chip.low { background: #fde68a; }
+.fatigue-chip.mid { background: #f59e0b; }
+.fatigue-chip.high { background: #ef4444; color: #fff; }
+.pos-menu { position: fixed; z-index: 100; display: grid; grid-template-columns: repeat(3, 64px); gap: 6px; padding: 8px; background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,0.6); }
+.pos-menu button { cursor: pointer; border: 2px solid transparent; padding: 6px 0; }
+.pos-menu button.current { border-color: #fbbf24; }
