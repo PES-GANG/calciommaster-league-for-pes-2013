@@ -1,6 +1,0 @@
-{
- "karrieren.loeschen.nicht_bestaetigt": "Para borrar necesitas confirmarlo explícitamente.",
- "karrieren.loeschen.aktiv": "No puedes borrar la carrera que tienes abierta ahora mismo. Elige primero otra o cierra la selección.",
- "karrieren.loeschen.backup_fehlt": "La copia de seguridad previa al borrado no se pudo crear, así que la carrera se ha quedado como estaba.",
- "karrieren.loeschen.ok": "La carrera “%1” se ha eliminado de CalcioM. Tienes una copia de seguridad en la carpeta de copias; tu partida guardada en el juego no se ha tocado."
-}

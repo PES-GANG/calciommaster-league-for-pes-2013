@@ -1,6 +1,0 @@
-{
- "karrieren.loeschen.nicht_bestaetigt": "Per eliminare serve la tua conferma esplicita.",
- "karrieren.loeschen.aktiv": "La carriera attualmente aperta non può essere eliminata. Scegline prima un'altra oppure chiudi la selezione.",
- "karrieren.loeschen.backup_fehlt": "Il backup prima dell'eliminazione non è riuscito, quindi la carriera è rimasta invariata.",
- "karrieren.loeschen.ok": "La carriera “%1” è stata rimossa da CalcioM. Un backup è nella cartella dei backup; il salvataggio nel gioco non è stato toccato."
-}

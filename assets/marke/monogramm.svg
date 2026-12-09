@@ -1,6 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
-  <!-- CalcioM monogram (brand sheet 26.11.2026): two goal posts and a V whose tip ends on the gold kick-off spot -->
-  <rect width="256" height="256" rx="44" fill="#0e3b2a"/>
-  <path d="M68 196V64L128 152L188 64V196" fill="none" stroke="#f3eee3" stroke-width="26" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="1.5"/>
-  <circle cx="128" cy="168" r="15" fill="#d9a441"/>
-</svg>

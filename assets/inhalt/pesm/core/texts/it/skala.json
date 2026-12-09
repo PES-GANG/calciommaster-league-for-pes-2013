@@ -1,9 +1,0 @@
-{
- "optionen.groesse.titel": "Dimensione interfaccia",
- "optionen.groesse.wert": "%1%",
- "optionen.groesse.hinweis": "Testo, spaziature e icone in tutta l'interfaccia. Si applica subito e viene memorizzato. Il 100% è la dimensione standard per la tua finestra.",
- "optionen.groesse.vorschau": "Anteprima",
- "optionen.groesse.vorschau_titel": "Tattica e formazione",
- "optionen.groesse.vorschau_text": "Ecco come appaiono testi, numeri e pulsanti ingranditi.",
- "optionen.groesse.standard": "Torna al 100%"
-}

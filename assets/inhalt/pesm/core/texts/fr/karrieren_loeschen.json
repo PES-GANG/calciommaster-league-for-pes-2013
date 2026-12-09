@@ -1,6 +1,0 @@
-{
- "karrieren.loeschen.nicht_bestaetigt": "La suppression nécessite votre confirmation explicite.",
- "karrieren.loeschen.aktiv": "La carrière actuellement ouverte ne peut pas être supprimée. Sélectionnez d'abord une autre carrière ou fermez la sélection.",
- "karrieren.loeschen.backup_fehlt": "La sauvegarde avant suppression a échoué, la carrière n'a donc pas été modifiée.",
- "karrieren.loeschen.ok": "La carrière « %1 » a été supprimée de CalcioM. Une sauvegarde se trouve dans le dossier des sauvegardes ; votre sauvegarde dans le jeu n'a pas été touchée."
-}

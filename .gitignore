@@ -1,6 +1,5 @@
-target/
-shots/
-*.orig
-tools/geo_roh/
 __pycache__/
-.export/
+*.pyc
+data/
+build/
+dist/

@@ -1,8 +1,0 @@
-{
-  "_hinweis": "Woran CalcioM den Spielordner erkennt: die Spieldatei und der Ordner der Erweiterungen (dort liegt der Briefkasten). Bilder stehen in den Archiven des Spiels.",
-  "spieldatei": [
-    "FL_2026.exe"
-  ],
-  "addons": "SiderAddons",
-  "ebenen_hoch": 8
-}

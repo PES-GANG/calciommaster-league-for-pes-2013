@@ -1,0 +1,1526 @@
+/* Master League+ — Frontend SPA */
+
+const state = {
+  sysInfo: null,
+  inspectData: null,
+  wizardMode: "league",
+  wizardSelectedTeamId: 0,
+  careerId: null,
+  dashboard: null,
+  currentView: "dashboard",
+  standingsDivId: 1,
+  standingsSubTab: "table",
+  fixturesRound: "current",
+  fixturesOnlyMine: false,
+  squadTeamId: null,
+  swapSelectedPlayerId: null,
+};
+
+// ------------------------------------------------------------------ Helpers
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+    ...opts,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Error HTTP ${res.status}`);
+  return data;
+}
+
+function toast(msg, isErr = false) {
+  const box = document.getElementById("toast-container");
+  const el = document.createElement("div");
+  el.className = "toast" + (isErr ? " err" : "");
+  el.textContent = msg;
+  box.appendChild(el);
+  setTimeout(() => el.remove(), 4200);
+}
+
+function fmtMoney(n) {
+  const v = Number(n || 0);
+  if (Math.abs(v) >= 1_000_000) return `€${(v / 1_000_000).toFixed(2)}M`;
+  if (Math.abs(v) >= 1_000) return `€${Math.round(v / 1_000)}K`;
+  return `€${v.toLocaleString("es-CL")}`;
+}
+
+function posGroup(pos) {
+  if (pos === "GK") return "GK";
+  if (["CB", "CWP", "LB", "RB"].includes(pos)) return "DEF";
+  if (["DMF", "CMF", "LMF", "RMF", "AMF"].includes(pos)) return "MID";
+  return "FWD";
+}
+
+function ovrClass(ovr) {
+  if (ovr >= 85) return "ovr-90";
+  if (ovr >= 78) return "ovr-80";
+  if (ovr >= 70) return "ovr-70";
+  return "ovr-low";
+}
+
+function formArrow(f) {
+  const map = [
+    { txt: "↓", color: "#a855f7", title: "Forma pésima" },
+    { txt: "↘", color: "#38bdf8", title: "Forma baja" },
+    { txt: "→", color: "#22c55e", title: "Forma normal" },
+    { txt: "↗", color: "#f59e0b", title: "Buena forma" },
+    { txt: "↑", color: "#ef4444", title: "Forma excelente" },
+  ];
+  const item = map[Math.max(0, Math.min(4, Number(f ?? 2)))];
+  return `<span title="${item.title}" style="color:${item.color};font-weight:900;font-size:1rem;">${item.txt}</span>`;
+}
+
+function crestImg(teamId, cls = "crest") {
+  if (!teamId) return "";
+  return `<img class="${cls}" src="/api/emblem/${teamId}.png" alt="" onerror="this.style.visibility='hidden'" />`;
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function openModal(html) {
+  document.getElementById("modal-box").innerHTML = html;
+  document.getElementById("modal-backdrop").classList.remove("hidden");
+}
+
+function closeModal() {
+  document.getElementById("modal-backdrop").classList.add("hidden");
+}
+
+// ------------------------------------------------------------------ Launcher & Wizard
+
+async function loadLauncher() {
+  document.getElementById("career-screen").classList.add("hidden");
+  document.getElementById("launcher-screen").classList.remove("hidden");
+  try {
+    const [sys, car] = await Promise.all([api("/api/system/info"), api("/api/careers")]);
+    state.sysInfo = sys;
+    const pill = document.getElementById("launcher-pes-pill");
+    if (sys.pes2013_running) {
+      pill.className = "pill pill-green";
+      pill.textContent = "● PES 2013 en ejecución";
+    } else if (sys.game_exists) {
+      pill.className = "pill pill-cyan";
+      pill.textContent = "PES 2013 detectado";
+    } else {
+      pill.className = "pill pill-muted";
+      pill.textContent = "PES 2013 sin configurar";
+    }
+
+    document.getElementById("wiz-edit-path").value = sys.edit_path || "";
+    document.getElementById("wiz-game-dir").value = sys.game_dir || "";
+
+    const grid = document.getElementById("careers-grid");
+    if (!car.careers.length) {
+      grid.innerHTML = `<div class="muted" style="padding:18px 4px;">Todavía no has creado ninguna partida. Haz clic en <strong>+ Nueva Carrera / Liga</strong> para leer tus ligas y equipos desde <code>EDIT.bin</code>.</div>`;
+    } else {
+      grid.innerHTML = car.careers.map(c => `
+        <div class="career-card">
+          <div class="career-card-top">
+            ${c.user_team_id ? crestImg(c.user_team_id, "crest crest-md") : '<div class="brand-badge" style="width:36px;height:36px;font-size:0.7rem;">LIGA</div>'}
+            <div>
+              <div style="font-weight:800;font-size:1rem;">${esc(c.name)}</div>
+              <div class="muted">${esc(c.user_team_name)} · ${esc(c.main_division)}</div>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <span class="badge ${c.mode === "master_league" ? "badge-gold" : "badge-green"}">${c.mode === "master_league" ? "Liga Máster" : "Liga Normal"}</span>
+            <span class="pill">${esc(c.season_label)} · Fecha ${c.current_round}/${c.total_rounds}</span>
+          </div>
+          <div class="career-card-actions">
+            <button class="btn btn-primary full-w" onclick="openCareer('${c.id}')">Continuar</button>
+            <button class="btn btn-danger btn-sm" onclick="deleteCareer('${c.id}')">Eliminar</button>
+          </div>
+        </div>
+      `).join("");
+    }
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function openNewCareerWizard() {
+  document.getElementById("wizard-panel").classList.remove("hidden");
+  document.getElementById("wizard-panel").scrollIntoView({ behavior: "smooth" });
+  if (state.sysInfo?.edit_exists && !state.inspectData) {
+    inspectEditBin();
+  }
+}
+
+function closeNewCareerWizard() {
+  document.getElementById("wizard-panel").classList.add("hidden");
+}
+
+function selectWizardMode(mode) {
+  state.wizardMode = mode;
+  document.getElementById("mode-card-league").classList.toggle("active", mode === "league");
+  document.getElementById("mode-card-ml").classList.toggle("active", mode === "master_league");
+  const isML = mode === "master_league";
+  document.getElementById("feat-finances").checked = isML;
+  document.getElementById("feat-transfers").checked = isML;
+  document.getElementById("feat-fatigue").checked = isML;
+  document.getElementById("feat-injuries").checked = isML;
+  document.getElementById("feat-development").checked = isML;
+  document.getElementById("wiz-all-teams-wrap").classList.toggle("hidden", isML);
+  if (isML) {
+    document.getElementById("wiz-all-teams").checked = false;
+    onToggleAllTeams();
+  }
+}
+
+async function inspectEditBin() {
+  const editPath = document.getElementById("wiz-edit-path").value.trim();
+  const gameDir = document.getElementById("wiz-game-dir").value.trim();
+  const statusEl = document.getElementById("wiz-inspect-status");
+  statusEl.textContent = "Leyendo EDIT.bin...";
+  try {
+    const qs = new URLSearchParams({ edit_path: editPath, game_dir: gameDir });
+    const data = await api(`/api/editbin/inspect?${qs.toString()}`);
+    state.inspectData = data;
+    statusEl.textContent = `✓ ${data.total_players.toLocaleString("es-CL")} jugadores y ${data.leagues.length} ligas cargadas.`;
+
+    const mainSel = document.getElementById("wiz-main-league");
+    const secSel = document.getElementById("wiz-second-league");
+    mainSel.innerHTML = data.leagues.map(l => `<option value="${l.id}">${esc(l.name)} (${l.team_count} equipos)</option>`).join("");
+    secSel.innerHTML = `<option value="">— Ninguna (solo 1 división) —</option>` +
+      data.leagues.map(l => `<option value="${l.id}">${esc(l.name)} (${l.team_count} equipos)</option>`).join("");
+
+    // Smart default: if Liga de Primera (Chile) exists, pre-select it + Ascenso
+    const chile1 = data.leagues.find(l => l.name.toLowerCase().includes("primera"));
+    const chile2 = data.leagues.find(l => l.id !== chile1?.id && l.teams.some(t => t.name.toLowerCase().includes("cobreloa") || t.name.toLowerCase().includes("curic")));
+    if (chile1) {
+      mainSel.value = chile1.id;
+      document.getElementById("wiz-name").value = `${chile1.name} 2026`;
+      document.getElementById("wiz-cup-name").value = "Copa Chile";
+      if (chile2) secSel.value = chile2.id;
+    }
+
+    document.getElementById("wiz-step-leagues").classList.remove("hidden");
+    onWizardLeagueChange();
+  } catch (e) {
+    statusEl.textContent = "";
+    toast(e.message, true);
+  }
+}
+
+function onWizardLeagueChange() {
+  if (!state.inspectData) return;
+  const mainId = document.getElementById("wiz-main-league").value;
+  const secId = document.getElementById("wiz-second-league").value;
+  const mainLg = state.inspectData.leagues.find(l => l.id === mainId);
+  const secLg = state.inspectData.leagues.find(l => l.id === secId);
+  if (!mainLg) return;
+
+  const teams = [...mainLg.teams.map(t => ({ ...t, divLbl: mainLg.name }))];
+  if (secLg && secLg.id !== mainLg.id) {
+    secLg.teams.forEach(t => {
+      if (!teams.some(x => x.team_id === t.team_id)) teams.push({ ...t, divLbl: secLg.name });
+    });
+  }
+
+  state.wizardSelectedTeamId = teams[0]?.team_id || 0;
+  renderWizardTeams(teams);
+}
+
+function onWizardSecondLeagueChange() {
+  const hasSec = Boolean(document.getElementById("wiz-second-league").value);
+  document.getElementById("feat-playoff").checked = hasSec;
+  document.getElementById("wiz-rel-count").value = hasSec ? 2 : 0;
+  onWizardLeagueChange();
+}
+
+function renderWizardTeams(teams) {
+  const grid = document.getElementById("wiz-teams-grid");
+  grid.innerHTML = teams.map(t => `
+    <div class="team-pick ${t.team_id === state.wizardSelectedTeamId ? "selected" : ""}" onclick="pickWizardTeam(${t.team_id}, this)">
+      ${crestImg(t.team_id, "crest crest-md")}
+      <div>
+        <div class="team-pick-name">${esc(t.name)}</div>
+        <div class="team-pick-ovr">OVR ${t.avg_ovr} · ${t.squad_size} jug.</div>
+      </div>
+    </div>
+  `).join("");
+}
+
+function pickWizardTeam(tid, el) {
+  state.wizardSelectedTeamId = tid;
+  document.getElementById("wiz-all-teams").checked = false;
+  document.querySelectorAll(".team-pick").forEach(n => n.classList.remove("selected"));
+  el.classList.add("selected");
+}
+
+function onToggleAllTeams() {
+  const all = document.getElementById("wiz-all-teams").checked;
+  if (all) {
+    state.wizardSelectedTeamId = 0;
+    document.querySelectorAll(".team-pick").forEach(n => n.classList.remove("selected"));
+  }
+}
+
+async function submitCreateCareer() {
+  try {
+    const allTeamsMode = document.getElementById("wiz-all-teams").checked;
+    const payload = {
+      edit_path: document.getElementById("wiz-edit-path").value.trim(),
+      game_dir: document.getElementById("wiz-game-dir").value.trim(),
+      name: document.getElementById("wiz-name").value.trim() || "Mi Liga PES 2013",
+      mode: state.wizardMode,
+      main_league_id: document.getElementById("wiz-main-league").value,
+      second_league_id: document.getElementById("wiz-second-league").value,
+      cup_name: document.getElementById("wiz-cup-name").value.trim() || "Copa Nacional",
+      user_team_id: allTeamsMode ? 0 : state.wizardSelectedTeamId,
+      features: {
+        two_legs: document.getElementById("feat-two-legs").checked,
+        cup: document.getElementById("feat-cup").checked,
+        promotion_playoff: document.getElementById("feat-playoff").checked,
+        suspensions: document.getElementById("feat-suspensions").checked,
+        finances: document.getElementById("feat-finances").checked,
+        transfers: document.getElementById("feat-transfers").checked,
+        fatigue: document.getElementById("feat-fatigue").checked,
+        injuries: document.getElementById("feat-injuries").checked,
+        development: document.getElementById("feat-development").checked,
+        relegation_count: Number(document.getElementById("wiz-rel-count").value || 0),
+        yellow_limit: Number(document.getElementById("wiz-yellow-limit").value || 5),
+        start_year: Number(document.getElementById("wiz-start-year").value || 2026),
+      },
+    };
+    const res = await api("/api/careers", { method: "POST", body: JSON.stringify(payload) });
+    toast(`¡Partida "${res.name}" creada con éxito!`);
+    closeNewCareerWizard();
+    openCareer(res.career_id);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function deleteCareer(cid) {
+  if (!confirm("¿Seguro que quieres eliminar esta partida? Esto NO afecta a tu EDIT.bin.")) return;
+  try {
+    await api(`/api/careers/${cid}`, { method: "DELETE" });
+    toast("Partida eliminada.");
+    loadLauncher();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+// ------------------------------------------------------------------ Active Career Shell
+
+async function openCareer(cid) {
+  state.careerId = cid;
+  state.currentView = "dashboard";
+  state.squadTeamId = null;
+  state.swapSelectedPlayerId = null;
+  document.getElementById("launcher-screen").classList.add("hidden");
+  document.getElementById("career-screen").classList.remove("hidden");
+  await refreshDashboard();
+  switchView("dashboard");
+}
+
+function exitToLauncher() {
+  state.careerId = null;
+  loadLauncher();
+}
+
+async function refreshDashboard() {
+  const data = await api(`/api/careers/${state.careerId}/dashboard`);
+  state.dashboard = data;
+  const m = data.meta;
+  const f = data.features;
+
+  const sbEmb = document.getElementById("sb-emblem");
+  if (m.user_team_id) {
+    sbEmb.src = `/api/emblem/${m.user_team_id}.png`;
+    sbEmb.style.visibility = "visible";
+  } else {
+    sbEmb.style.visibility = "hidden";
+  }
+  document.getElementById("sb-club-name").textContent = data.user_team ? data.user_team.name : "Liga Libre";
+  document.getElementById("sb-career-meta").textContent = `${m.name} · ${m.season_label}`;
+  const modeBadge = document.getElementById("sb-mode-badge");
+  modeBadge.textContent = m.mode === "master_league" ? "LIGA MÁSTER" : "LIGA NORMAL";
+  modeBadge.className = "badge " + (m.mode === "master_league" ? "badge-gold" : "badge-green");
+
+  document.getElementById("tb-round-pill").textContent = m.season_finished
+    ? "Temporada Finalizada"
+    : `Fecha ${m.current_round} / ${m.total_rounds}`;
+
+  const winPill = document.getElementById("tb-window-pill");
+  winPill.classList.toggle("hidden", !(f.transfers && m.transfer_window_open));
+
+  const pesPill = document.getElementById("tb-pes-pill");
+  pesPill.textContent = m.pes2013_running ? "● PES 2013 abierto" : "PES 2013 cerrado";
+  pesPill.className = "pill " + (m.pes2013_running ? "pill-green" : "pill-muted");
+
+  // Show/hide Master League tabs based on feature toggles
+  document.getElementById("nav-transfers").classList.toggle("hidden", !f.transfers);
+  document.getElementById("nav-finances").classList.toggle("hidden", !f.finances);
+  const bBox = document.getElementById("sb-budget-box");
+  bBox.classList.toggle("hidden", !(f.finances && data.user_team));
+  if (data.user_team) {
+    document.getElementById("sb-budget-val").textContent = fmtMoney(data.user_team.budget);
+  }
+  if (!state.standingsDivId) state.standingsDivId = data.user_division_id || 1;
+}
+
+async function switchView(view) {
+  state.currentView = view;
+  document.querySelectorAll(".nav-item").forEach(b => b.classList.toggle("active", b.dataset.view === view));
+  const titles = {
+    dashboard: "Inicio",
+    standings: "Tabla de Posiciones y Copas",
+    fixtures: "Calendario de Partidos",
+    squad: "Plantel y Táctica",
+    transfers: "Mercado de Pases",
+    finances: "Finanzas y Contratos",
+    bridge: "Puente PES 2013 y Ajustes",
+  };
+  document.getElementById("view-title").textContent = titles[view] || view;
+
+  try {
+    if (view === "dashboard") await renderDashboard();
+    else if (view === "standings") await renderStandings();
+    else if (view === "fixtures") await renderFixtures();
+    else if (view === "squad") await renderSquad();
+    else if (view === "transfers") await renderTransfers();
+    else if (view === "finances") await renderFinances();
+    else if (view === "bridge") await renderBridge();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+// ------------------------------------------------------------------ VIEW: DASHBOARD
+
+async function renderDashboard() {
+  await refreshDashboard();
+  const d = state.dashboard;
+  const m = d.meta;
+  const el = document.getElementById("view-content");
+
+  let topBanner = "";
+  if (m.season_finished) {
+    topBanner = `
+      <div class="season-banner">
+        <div>
+          <h2 style="color:#fcd34d;margin-bottom:4px;">🏆 ¡Temporada ${esc(m.season_label)} completada!</h2>
+          <p class="muted">Revisa la tabla final, goleadores y ascensos/descensos. Cuando quieras, inicia la siguiente temporada.</p>
+        </div>
+        <button class="btn btn-gold btn-lg" onclick="nextSeasonAction()">Iniciar Nueva Temporada →</button>
+      </div>`;
+  } else if (d.next_fixture) {
+    const nf = d.next_fixture;
+    topBanner = `
+      <div class="match-hero">
+        <div class="match-hero-meta">
+          <span class="badge ${nf.comp_type === "cup" ? "badge-cyan" : (nf.comp_type === "playoff" ? "badge-gold" : "badge-green")}">${esc(nf.comp_name)}</span>
+          <span class="pill">${esc(nf.round_label)} (Semana ${nf.round_num})</span>
+        </div>
+        <div class="match-versus">
+          <div class="match-side">
+            ${crestImg(nf.home_team_id, "crest crest-xl")}
+            <div class="match-side-name">${esc(nf.home_name)}</div>
+            <span class="muted">LOCAL</span>
+          </div>
+          <div class="vs-chip">VS</div>
+          <div class="match-side">
+            ${crestImg(nf.away_team_id, "crest crest-xl")}
+            <div class="match-side-name">${esc(nf.away_name)}</div>
+            <span class="muted">VISITA</span>
+          </div>
+        </div>
+        <div class="match-hero-actions">
+          <button class="btn btn-primary btn-lg" onclick="syncAndLaunchMatch(${nf.id})">🎮 Preparar EDIT.bin y Jugar en PES 2013</button>
+          <button class="btn btn-secondary btn-lg" onclick="openRecordMatchModal(${nf.id})">📝 Registrar Resultado</button>
+          <button class="btn btn-ghost" onclick="simulateMatchAction(${nf.id})">⚡ Simular Partido</button>
+        </div>
+      </div>`;
+  }
+
+  // Mini standings (top 6 or around user)
+  let miniRows = d.standings.slice(0, 8);
+  const uIdx = d.standings.findIndex(r => r.is_user);
+  if (uIdx >= 6) miniRows = d.standings.slice(Math.max(0, uIdx - 3), uIdx + 5);
+
+  const alertsHtml = d.alerts.length
+    ? d.alerts.map(a => {
+        const tags = [];
+        if (a.injured_rounds > 0) tags.push(`<span class="badge badge-red">Lesionado (${a.injured_rounds}f)</span>`);
+        if (a.suspended_rounds > 0) tags.push(`<span class="badge badge-gold">Suspendido (${a.suspended_rounds}f)</span>`);
+        if (a.stamina < 72) tags.push(`<span class="badge badge-cyan">Fatiga ${a.stamina}%</span>`);
+        return `<div style="display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid rgba(38,54,84,0.5);">
+          <span><strong>${esc(a.name)}</strong> <span class="muted">(${a.reg_pos}, ${a.ovr})</span></span>
+          <span style="display:flex;gap:5px;">${tags.join("")}</span>
+        </div>`;
+      }).join("")
+    : `<div class="muted">Todo el plantel disponible y en óptimas condiciones.</div>`;
+
+  el.innerHTML = `
+    ${topBanner}
+    <div class="dash-grid">
+      <div>
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Partidos de la Fecha ${m.current_round}</h2>
+            <button class="btn btn-ghost btn-sm" onclick="switchView('fixtures')">Ver calendario completo</button>
+          </div>
+          ${d.current_fixtures.map(f => renderFixtureRow(f, m.user_team_id)).join("") || '<div class="muted">Sin partidos en esta fecha.</div>'}
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h2>Prensa y Novedades del Club</h2></div>
+          ${d.news.map(n => `
+            <div class="news-item cat-${esc(n.category)}">
+              <div class="news-title">${esc(n.title)} <span class="muted" style="font-weight:400;font-size:0.75rem;">· F${n.round_num}</span></div>
+              <div class="news-body">${esc(n.body)}</div>
+            </div>
+          `).join("") || '<div class="muted">Sin noticias todavía.</div>'}
+        </div>
+      </div>
+
+      <div>
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Tabla de Posiciones</h2>
+            <button class="btn btn-ghost btn-sm" onclick="switchView('standings')">Tabla completa</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>#</th><th>Equipo</th><th class="num">PJ</th><th class="num">DG</th><th class="num">Pts</th></tr></thead>
+              <tbody>
+                ${miniRows.map(r => `
+                  <tr class="${r.is_user ? "row-user" : ""}">
+                    <td class="num">${r.pos}</td>
+                    <td><div class="team-cell">${crestImg(r.team_id)} <span>${esc(r.name)}</span></div></td>
+                    <td class="num">${r.pj}</td>
+                    <td class="num">${r.dg > 0 ? "+" + r.dg : r.dg}</td>
+                    <td class="num"><strong>${r.pts}</strong></td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h2>Parte Médico y Disciplina</h2></div>
+          ${alertsHtml}
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h2>Goleadores</h2></div>
+          ${d.top_scorers.length ? `
+            <table>
+              <thead><tr><th>Jugador</th><th>Club</th><th class="num">G</th><th class="num">A</th></tr></thead>
+              <tbody>
+                ${d.top_scorers.map(p => `
+                  <tr>
+                    <td><strong>${esc(p.name)}</strong></td>
+                    <td class="muted">${esc(p.team_abbr)}</td>
+                    <td class="num"><strong>${p.goals}</strong></td>
+                    <td class="num">${p.assists}</td>
+                  </tr>`).join("")}
+              </tbody>
+            </table>` : '<div class="muted">Aún no se han marcado goles esta temporada.</div>'}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderFixtureRow(f, userTid) {
+  const isUser = userTid && (f.home_team_id === userTid || f.away_team_id === userTid);
+  const pen = f.home_pen != null ? ` <small class="muted">(${f.home_pen}-${f.away_pen}p)</small>` : "";
+  const scoreTxt = f.played ? `${f.home_goals} - ${f.away_goals}${pen}` : "vs";
+  const actionBtn = f.played
+    ? `<button class="btn btn-ghost btn-sm" onclick="openMatchReportModal(${f.id})">${f.played_in_pes ? "🎮" : "📄"} Detalle</button>`
+    : `<div style="display:flex;gap:5px;">
+         <button class="btn btn-secondary btn-sm" onclick="openRecordMatchModal(${f.id})">Registrar</button>
+         <button class="btn btn-ghost btn-sm" onclick="simulateMatchAction(${f.id})">Sim</button>
+       </div>`;
+  return `
+    <div class="fixture-row ${isUser ? "user-fix" : ""}">
+      <div class="fix-home"><span>${esc(f.home_name)}</span> ${crestImg(f.home_team_id)}</div>
+      <div class="fix-score">${scoreTxt}</div>
+      <div class="fix-away">${crestImg(f.away_team_id)} <span>${esc(f.away_name)}</span></div>
+      <div>${actionBtn}</div>
+    </div>`;
+}
+
+// ------------------------------------------------------------------ VIEW: STANDINGS & CUP
+
+async function renderStandings() {
+  const data = await api(`/api/careers/${state.careerId}/standings?division_id=${state.standingsDivId}`);
+  const el = document.getElementById("view-content");
+  const div = data.division || { relegation_spots: 0, promotion_spots: 0, playoff_spots: 0 };
+  const n = data.standings.length;
+
+  const divTabs = data.divisions.map(d => `
+    <button class="tab-btn ${state.standingsSubTab === "table" && state.standingsDivId === d.id ? "active" : ""}"
+      onclick="state.standingsDivId=${d.id};state.standingsSubTab='table';renderStandings()">${esc(d.name)}</button>
+  `).join("");
+
+  let bodyHtml = "";
+  if (state.standingsSubTab === "table") {
+    bodyHtml = `
+      <div class="panel">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th class="num">#</th><th>Equipo</th><th class="num">PJ</th><th class="num">PG</th>
+                <th class="num">PE</th><th class="num">PP</th><th class="num">GF</th><th class="num">GC</th>
+                <th class="num">DG</th><th class="num">Pts</th><th class="num">Últimos 5</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${data.standings.map(r => {
+                let zc = "";
+                if (r.pos === 1) zc = "zone-champ";
+                else if (div.promotion_spots > 0 && r.pos <= div.promotion_spots) zc = "zone-promo";
+                else if (div.promotion_spots > 0 && div.playoff_spots > 0 && r.pos === div.promotion_spots + 1) zc = "zone-playoff";
+                else if (div.relegation_spots > 0 && r.pos > n - div.relegation_spots) zc = "zone-rel";
+                else if (div.relegation_spots > 0 && div.playoff_spots > 0 && r.pos === n - div.relegation_spots) zc = "zone-playoff";
+                return `
+                  <tr class="${zc} ${r.is_user ? "row-user" : ""}">
+                    <td class="num"><strong>${r.pos}</strong></td>
+                    <td><div class="team-cell">${crestImg(r.team_id)} <span>${esc(r.name)}</span></div></td>
+                    <td class="num">${r.pj}</td><td class="num">${r.pg}</td><td class="num">${r.pe}</td><td class="num">${r.pp}</td>
+                    <td class="num">${r.gf}</td><td class="num">${r.gc}</td>
+                    <td class="num">${r.dg > 0 ? "+" + r.dg : r.dg}</td>
+                    <td class="num"><strong style="font-size:0.98rem;">${r.pts}</strong></td>
+                    <td class="num"><div class="form-pills">${r.form.map(x => `<span class="fp fp-${x}">${x}</span>`).join("")}</div></td>
+                  </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+        <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:14px;font-size:0.8rem;" class="muted">
+          <span>🟡 Líder / Campeón</span>
+          ${div.promotion_spots > 0 ? "<span>🔵 Ascenso directo</span>" : ""}
+          ${div.playoff_spots > 0 ? "<span>🟠 Liguilla de Promoción</span>" : ""}
+          ${div.relegation_spots > 0 ? "<span>🔴 Descenso directo</span>" : ""}
+        </div>
+      </div>`;
+  } else if (state.standingsSubTab === "cup") {
+    const byRound = {};
+    data.cup_fixtures.forEach(f => {
+      const k = `${f.comp_name} — ${f.round_label} (Semana ${f.round_num})`;
+      (byRound[k] = byRound[k] || []).push(f);
+    });
+    const keys = Object.keys(byRound);
+    bodyHtml = keys.length
+      ? keys.map(k => `<div class="panel"><div class="panel-head"><h2>${esc(k)}</h2></div>${byRound[k].map(f => renderFixtureRow(f, state.dashboard.meta.user_team_id)).join("")}</div>`).join("")
+      : `<div class="panel"><div class="muted">No hay partidos de copa o liguilla generados en esta temporada.</div></div>`;
+  } else if (state.standingsSubTab === "leaders") {
+    bodyHtml = `
+      <div class="wizard-grid">
+        <div class="panel">
+          <div class="panel-head"><h2>Goleadores</h2></div>
+          <table><thead><tr><th>#</th><th>Jugador</th><th>Club</th><th class="num">PJ</th><th class="num">Goles</th></tr></thead>
+          <tbody>${data.scorers.map((p, i) => `<tr><td>${i + 1}</td><td><strong>${esc(p.name)}</strong> <span class="muted">${p.reg_pos}</span></td><td>${esc(p.team_name)}</td><td class="num">${p.matches_played}</td><td class="num"><strong>${p.goals}</strong></td></tr>`).join("") || '<tr><td colspan="5" class="muted">Sin datos aún.</td></tr>'}</tbody></table>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>Asistentes</h2></div>
+          <table><thead><tr><th>#</th><th>Jugador</th><th>Club</th><th class="num">PJ</th><th class="num">Asist.</th></tr></thead>
+          <tbody>${data.assisters.map((p, i) => `<tr><td>${i + 1}</td><td><strong>${esc(p.name)}</strong> <span class="muted">${p.reg_pos}</span></td><td>${esc(p.team_name)}</td><td class="num">${p.matches_played}</td><td class="num"><strong>${p.assists}</strong></td></tr>`).join("") || '<tr><td colspan="5" class="muted">Sin datos aún.</td></tr>'}</tbody></table>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Tarjetas y Suspendidos</h2></div>
+        <table><thead><tr><th>Jugador</th><th>Club</th><th class="num">🟨 Amarillas</th><th class="num">🟥 Rojas</th><th class="num">Suspensión</th></tr></thead>
+        <tbody>${data.cards.map(p => `<tr><td><strong>${esc(p.name)}</strong></td><td>${esc(p.team_name)}</td><td class="num">${p.yellow_cards}</td><td class="num">${p.red_cards}</td><td class="num">${p.suspended_rounds > 0 ? `<span class="badge badge-red">${p.suspended_rounds} fecha(s)</span>` : "—"}</td></tr>`).join("") || '<tr><td colspan="5" class="muted">Sin amonestaciones todavía.</td></tr>'}</tbody></table>
+      </div>`;
+  } else {
+    bodyHtml = `
+      <div class="panel">
+        <div class="panel-head"><h2>Palmarés e Historial de Temporadas</h2></div>
+        ${data.history.length ? `
+          <table>
+            <thead><tr><th>Temporada</th><th>División</th><th>🏆 Campeón</th><th>Subcampeón</th><th>Goleador</th><th>Copa</th></tr></thead>
+            <tbody>${data.history.map(h => `
+              <tr>
+                <td><strong>${esc(h.season_label)}</strong></td>
+                <td>${esc(h.division_name)}</td>
+                <td><strong>${esc(h.champion_name)}</strong></td>
+                <td>${esc(h.runner_up_name)}</td>
+                <td>${esc(h.top_scorer_name)} (${h.top_scorer_goals})</td>
+                <td>${esc(h.cup_winner_name || "—")}</td>
+              </tr>`).join("")}
+            </tbody>
+          </table>` : '<div class="muted">Completa tu primera temporada para inaugurar el palmarés.</div>'}
+      </div>`;
+  }
+
+  el.innerHTML = `
+    <div class="tabs">
+      ${divTabs}
+      <button class="tab-btn ${state.standingsSubTab === "cup" ? "active" : ""}" onclick="state.standingsSubTab='cup';renderStandings()">🏆 Copa y Liguilla</button>
+      <button class="tab-btn ${state.standingsSubTab === "leaders" ? "active" : ""}" onclick="state.standingsSubTab='leaders';renderStandings()">⚽ Goleadores y Tarjetas</button>
+      <button class="tab-btn ${state.standingsSubTab === "history" ? "active" : ""}" onclick="state.standingsSubTab='history';renderStandings()">📜 Palmarés</button>
+    </div>
+    ${bodyHtml}
+  `;
+}
+
+// ------------------------------------------------------------------ VIEW: FIXTURES
+
+async function renderFixtures() {
+  const qs = new URLSearchParams();
+  if (state.fixturesRound === "current") {
+    qs.set("round", state.dashboard.meta.current_round);
+  } else if (state.fixturesRound !== "all") {
+    qs.set("round", state.fixturesRound);
+  }
+  if (state.fixturesOnlyMine && state.dashboard.meta.user_team_id) {
+    qs.set("team_id", state.dashboard.meta.user_team_id);
+  }
+  const data = await api(`/api/careers/${state.careerId}/fixtures?${qs.toString()}`);
+  const el = document.getElementById("view-content");
+  const selVal = state.fixturesRound === "current" ? String(data.current_round) : String(state.fixturesRound);
+
+  // Group by round_num + comp_name
+  const groups = {};
+  data.fixtures.forEach(f => {
+    const k = `Semana ${f.round_num} · ${f.comp_name} (${f.round_label})`;
+    (groups[k] = groups[k] || []).push(f);
+  });
+
+  el.innerHTML = `
+    <div class="panel">
+      <div class="panel-head">
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+          <select style="width:200px;" onchange="state.fixturesRound=this.value;renderFixtures()">
+            <option value="all" ${selVal === "all" ? "selected" : ""}>Todas las fechas</option>
+            ${data.rounds.map(r => `<option value="${r}" ${selVal === String(r) ? "selected" : ""}>Semana ${r}${r === data.current_round ? " (Actual)" : ""}</option>`).join("")}
+          </select>
+          ${state.dashboard.meta.user_team_id ? `
+            <label class="toggle">
+              <input type="checkbox" ${state.fixturesOnlyMine ? "checked" : ""} onchange="state.fixturesOnlyMine=this.checked;if(this.checked) state.fixturesRound='all';renderFixtures()" />
+              <span>Solo partidos de mi club</span>
+            </label>` : ""}
+        </div>
+        <button class="btn btn-primary btn-sm" onclick="advanceRoundAction()">Simular resto de Fecha ${data.current_round} →</button>
+      </div>
+      ${Object.keys(groups).map(k => `
+        <h3 style="margin:14px 0 8px;font-size:0.95rem;color:#93c5fd;">${esc(k)}</h3>
+        ${groups[k].map(f => renderFixtureRow(f, state.dashboard.meta.user_team_id)).join("")}
+      `).join("") || '<div class="muted">No hay partidos para este filtro.</div>'}
+    </div>
+  `;
+}
+
+// ------------------------------------------------------------------ VIEW: SQUAD & 2D TACTICS
+
+async function renderSquad() {
+  const tid = state.squadTeamId || state.dashboard.meta.user_team_id || "";
+  const data = await api(`/api/careers/${state.careerId}/squad${tid ? "?team_id=" + tid : ""}`);
+  state.squadTeamId = data.team.team_id;
+  const el = document.getElementById("view-content");
+  const starters = data.squad.slice(0, 11);
+  const bench = data.squad.slice(11);
+  const canEdit = data.is_editable;
+
+  // Build 2D pitch nodes: depth 0..50 maps bottom (91%) to top (14%); width 0..100 maps left (10%) to right (90%)
+  const pitchNodes = starters.map((p, idx) => {
+    const slot = data.formation[idx] || { pos: p.reg_pos, depth: 25, width: 50 };
+    const topPct = idx === 0 ? 90 : Math.max(12, Math.min(82, 92 - (slot.depth / 48) * 76));
+    const leftPct = idx === 0 ? 50 : Math.max(10, Math.min(90, 8 + (slot.width / 100) * 84));
+    const unavail = p.injured_rounds > 0 || p.suspended_rounds > 0;
+    const sel = state.swapSelectedPlayerId === p.player_id;
+    const stamColor = p.stamina >= 80 ? "#22c55e" : (p.stamina >= 65 ? "#f59e0b" : "#ef4444");
+    return `
+      <div class="pitch-node ${sel ? "selected" : ""}" style="top:${topPct}%;left:${leftPct}%;"
+           onclick="${canEdit ? `onPlayerSwapClick(${p.player_id})` : `openPlayerModal(${p.player_id})`}"
+           title="${esc(p.name)} (${p.reg_pos}, OVR ${p.ovr}, Resistencia ${p.stamina}%)">
+        <div class="node-circle ${idx === 0 ? "gk" : ""} ${unavail ? "unavail" : ""}">${p.ovr}</div>
+        <div class="node-pos">${esc(slot.pos)}</div>
+        <div class="node-name">${esc(p.name.split(" ").slice(-1)[0])}</div>
+        <div class="stamina-bar"><div class="stamina-fill" style="width:${p.stamina}%;background:${stamColor};"></div></div>
+      </div>`;
+  }).join("");
+
+  const renderPlayerRow = (p, idx, isStarter) => {
+    const sel = state.swapSelectedPlayerId === p.player_id;
+    const statusBadges = [];
+    if (p.injured_rounds > 0) statusBadges.push(`<span class="badge badge-red">LES ${p.injured_rounds}f</span>`);
+    if (p.suspended_rounds > 0) statusBadges.push(`<span class="badge badge-gold">SUSP ${p.suspended_rounds}f</span>`);
+    if (p.loan_from_team_id > 0) statusBadges.push(`<span class="badge badge-cyan">CED</span>`);
+    return `
+      <tr class="${sel ? "row-swap-selected" : ""}" style="cursor:pointer;" onclick="${canEdit ? `onPlayerSwapClick(${p.player_id})` : ""}">
+        <td class="num">${isStarter ? `<span class="badge badge-green">XI</span>` : `<span class="muted">SUP</span>`}</td>
+        <td class="num">${p.shirt_number || "-"}</td>
+        <td><span class="pos-tag pos-${posGroup(p.reg_pos)}">${esc(p.reg_pos)}</span></td>
+        <td>
+          <strong>${esc(p.name)}</strong> ${statusBadges.join(" ")}
+        </td>
+        <td class="num"><span class="ovr-pill ${ovrClass(p.ovr)}">${p.ovr}</span></td>
+        <td class="num">${p.age}</td>
+        <td class="num">${formArrow(p.form)}</td>
+        <td class="num">${p.stamina}%</td>
+        <td class="num">${p.goals}/${p.assists}</td>
+        <td onclick="event.stopPropagation()">
+          <button class="btn btn-ghost btn-sm" onclick="openPlayerModal(${p.player_id})">Ficha</button>
+        </td>
+      </tr>`;
+  };
+
+  // Cache squad players for modal lookup
+  state._lastSquadData = data;
+
+  el.innerHTML = `
+    <div class="panel" style="padding:14px 18px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+        <div style="display:flex;align-items:center;gap:10px;">
+          ${crestImg(data.team.team_id, "crest crest-md")}
+          <select style="width:240px;" onchange="state.squadTeamId=Number(this.value);state.swapSelectedPlayerId=null;renderSquad()">
+            ${data.teams_list.map(t => `<option value="${t.team_id}" ${t.team_id === data.team.team_id ? "selected" : ""}>${esc(t.name)}${t.is_user ? " ★" : ""}</option>`).join("")}
+          </select>
+        </div>
+        ${canEdit ? `
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <select style="width:155px;" onchange="if(this.value) applyFormationPreset(this.value)">
+              <option value="">Formación: ${esc(data.team.formation_name)}</option>
+              ${data.presets.map(pr => `<option value="${pr}">Cambiar a ${pr}</option>`).join("")}
+            </select>
+            <button class="btn btn-secondary btn-sm" onclick="autoPickXI()">✨ Mejor XI Automático</button>
+            <button class="btn btn-primary btn-sm" onclick="syncEditBin(false)">Guardar en EDIT.bin</button>
+          </div>` : `<span class="muted">Vista de solo lectura (equipo rival)</span>`}
+      </div>
+      ${canEdit ? `<div class="muted" style="margin-top:8px;font-size:0.8rem;">💡 Haz clic en dos jugadores (en la cancha o en la lista) para intercambiarlos de lugar. Los primeros 11 son el XI titular que se escribe en <code>EDIT.bin</code>.</div>` : ""}
+    </div>
+
+    <div class="squad-layout">
+      <div class="panel" style="padding:14px;">
+        <div class="pitch">
+          <div class="pitch-line-mid"></div>
+          <div class="pitch-circle"></div>
+          <div class="pitch-box-top"></div>
+          <div class="pitch-box-bot"></div>
+          ${pitchNodes}
+        </div>
+      </div>
+
+      <div class="panel" style="padding:14px;">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th class="num">Rol</th><th class="num">#</th><th>Pos</th><th>Jugador</th><th class="num">OVR</th><th class="num">Edad</th><th class="num">For</th><th class="num">Res</th><th class="num">G/A</th><th></th></tr>
+            </thead>
+            <tbody>
+              ${starters.map((p, i) => renderPlayerRow(p, i, true)).join("")}
+              ${bench.map((p, i) => renderPlayerRow(p, i + 11, false)).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+async function onPlayerSwapClick(pid) {
+  if (!state.swapSelectedPlayerId) {
+    state.swapSelectedPlayerId = pid;
+    renderSquad();
+    return;
+  }
+  if (state.swapSelectedPlayerId === pid) {
+    state.swapSelectedPlayerId = null;
+    renderSquad();
+    return;
+  }
+  const a = state.swapSelectedPlayerId;
+  state.swapSelectedPlayerId = null;
+  try {
+    await api(`/api/careers/${state.careerId}/squad/swap`, {
+      method: "POST",
+      body: JSON.stringify({ team_id: state.squadTeamId, player_a: a, player_b: pid }),
+    });
+    renderSquad();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function autoPickXI() {
+  try {
+    await api(`/api/careers/${state.careerId}/squad/autopick`, {
+      method: "POST",
+      body: JSON.stringify({ team_id: state.squadTeamId }),
+    });
+    toast("Mejor XI disponible seleccionado (excluyendo lesionados y suspendidos).");
+    renderSquad();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function applyFormationPreset(preset) {
+  try {
+    await api(`/api/careers/${state.careerId}/squad/formation`, {
+      method: "POST",
+      body: JSON.stringify({ team_id: state.squadTeamId, preset }),
+    });
+    toast(`Formación cambiada a ${preset}.`);
+    renderSquad();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function openPlayerModal(pid) {
+  const data = state._lastSquadData;
+  if (!data) return;
+  const p = data.squad.find(x => x.player_id === pid);
+  if (!p) return;
+  const ab = JSON.parse(p.abilities_json || "[]");
+  const abNames = data.abilities_es || [];
+  const isMine = p.team_id === state.dashboard.meta.user_team_id;
+  const canSell = isMine && state.dashboard.features.transfers && state.dashboard.meta.transfer_window_open && !p.loan_from_team_id;
+
+  const statColor = v => v >= 95 ? "#f87171" : (v >= 90 ? "#fb923c" : (v >= 80 ? "#facc15" : (v >= 75 ? "#4ade80" : "#cbd5e1")));
+
+  openModal(`
+    <div class="modal-head">
+      <div>
+        <h3>${esc(p.name)} <span class="ovr-pill ${ovrClass(p.ovr)}">${p.ovr}</span></h3>
+        <div class="muted">${p.reg_pos} · ${p.age} años · ${p.height} cm · ${p.weight} kg · Pie ${p.foot ? "Izquierdo" : "Derecho"}</div>
+      </div>
+      <button class="btn btn-ghost btn-sm" onclick="closeModal()">✕</button>
+    </div>
+
+    <div class="stat-cards">
+      <div class="stat-card"><div class="lbl">Valor de Mercado</div><div class="val">${fmtMoney(p.market_value)}</div></div>
+      <div class="stat-card"><div class="lbl">Salario / Contrato</div><div class="val">${fmtMoney(p.wage)} <small class="muted">(${p.contract_years}a)</small></div></div>
+      <div class="stat-card"><div class="lbl">Temporada</div><div class="val">${p.matches_played} PJ · ${p.goals}G ${p.assists}A</div></div>
+    </div>
+
+    ${isMine ? `
+      <div style="display:flex;gap:10px;align-items:center;margin-bottom:16px;flex-wrap:wrap;">
+        <label class="muted">Dorsal:</label>
+        <input id="mod-shirt-num" type="number" min="1" max="99" value="${p.shirt_number}" style="width:80px;" />
+        <button class="btn btn-secondary btn-sm" onclick="saveShirtNumber(${p.player_id})">Guardar Dorsal</button>
+        ${canSell ? `<button class="btn btn-danger btn-sm" style="margin-left:auto;" onclick="sellPlayerAction(${p.player_id})">Vender Jugador</button>` : ""}
+      </div>` : ""}
+
+    <h4 style="margin-bottom:10px;color:#93c5fd;">Habilidades PES 2013</h4>
+    <div class="abil-grid">
+      ${abNames.map((nm, i) => `
+        <div class="abil-row">
+          <span class="muted">${esc(nm)}</span>
+          <strong style="color:${statColor(ab[i] || 50)};">${ab[i] ?? "-"}</strong>
+        </div>`).join("")}
+    </div>
+  `);
+}
+
+async function saveShirtNumber(pid) {
+  const num = Number(document.getElementById("mod-shirt-num").value);
+  try {
+    await api(`/api/careers/${state.careerId}/squad/number`, {
+      method: "POST",
+      body: JSON.stringify({ player_id: pid, shirt_number: num }),
+    });
+    toast(`Dorsal actualizado a #${num}.`);
+    closeModal();
+    renderSquad();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function sellPlayerAction(pid) {
+  const p = state._lastSquadData?.squad.find(x => x.player_id === pid);
+  if (!confirm(`¿Vender a ${p ? p.name : "este jugador"} en el mercado actual?`)) return;
+  try {
+    const res = await api(`/api/careers/${state.careerId}/transfers/sell`, {
+      method: "POST",
+      body: JSON.stringify({ player_id: pid }),
+    });
+    toast(res.message);
+    closeModal();
+    await refreshDashboard();
+    renderSquad();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+// ------------------------------------------------------------------ VIEW: TRANSFERS (MASTER LEAGUE)
+
+async function renderTransfers(q = "", pos = "", minOvr = 68, maxAge = 35, freeOnly = false) {
+  const qs = new URLSearchParams({ q, pos, min_ovr: minOvr, max_age: maxAge, free_only: freeOnly ? "1" : "0" });
+  const data = await api(`/api/careers/${state.careerId}/transfers?${qs.toString()}`);
+  state._transferPlayers = data.players;
+  const el = document.getElementById("view-content");
+
+  el.innerHTML = `
+    <div class="panel">
+      <div class="panel-head">
+        <h2>Buscador Global (+8.800 jugadores de tu EDIT.bin)</h2>
+        <div style="display:flex;gap:10px;align-items:center;">
+          <span class="pill ${data.window_open ? "pill-green" : "pill-red"}">${data.window_open ? "Ventana de Fichajes ABIERTA" : "Ventana CERRADA"}</span>
+          <span class="pill pill-gold">Presupuesto: ${fmtMoney(data.budget)}</span>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:2fr 1fr 1fr 1fr auto auto;gap:10px;align-items:end;margin-bottom:14px;">
+        <div><label class="muted">Nombre o club</label><input id="tr-q" type="text" value="${esc(q)}" placeholder="Ej: Vidal, Colo-Colo, Messi..." onkeydown="if(event.key==='Enter') searchTransfers()" /></div>
+        <div><label class="muted">Posición</label>
+          <select id="tr-pos">
+            <option value="">Todas</option>
+            ${["GK","CB","LB","RB","DMF","CMF","LMF","RMF","AMF","LWF","RWF","SS","CF"].map(p => `<option value="${p}" ${pos === p ? "selected" : ""}>${p}</option>`).join("")}
+          </select>
+        </div>
+        <div><label class="muted">OVR Mín.</label><input id="tr-ovr" type="number" min="40" max="99" value="${minOvr}" /></div>
+        <div><label class="muted">Edad Máx.</label><input id="tr-age" type="number" min="16" max="45" value="${maxAge}" /></div>
+        <label class="toggle" style="padding-bottom:9px;"><input id="tr-free" type="checkbox" ${freeOnly ? "checked" : ""} /> <span>Libres</span></label>
+        <button class="btn btn-primary" onclick="searchTransfers()">Buscar</button>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Pos</th><th>Jugador</th><th>Club Actual</th><th class="num">Edad</th><th class="num">OVR</th><th class="num">Valor</th><th class="num">Salario</th><th></th></tr></thead>
+          <tbody>
+            ${data.players.map(p => `
+              <tr>
+                <td><span class="pos-tag pos-${posGroup(p.reg_pos)}">${p.reg_pos}</span></td>
+                <td><strong>${esc(p.name)}</strong></td>
+                <td class="muted">${esc(p.team_name)}</td>
+                <td class="num">${p.age}</td>
+                <td class="num"><span class="ovr-pill ${ovrClass(p.ovr)}">${p.ovr}</span></td>
+                <td class="num">${p.team_id === 0 ? '<span class="badge badge-green">LIBRE</span>' : fmtMoney(p.market_value)}</td>
+                <td class="num">${fmtMoney(p.wage)}</td>
+                <td>
+                  <button class="btn btn-secondary btn-sm" ${data.window_open ? "" : "disabled"}
+                    onclick="openTransferOfferModal(${p.player_id})">Negociar</button>
+                </td>
+              </tr>`).join("") || '<tr><td colspan="8" class="muted">No se encontraron jugadores con esos filtros.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><h2>Últimos Movimientos del Mercado</h2></div>
+      ${data.recent_transfers.length ? `
+        <table>
+          <thead><tr><th>Fecha</th><th>Jugador</th><th>Desde</th><th>Hacia</th><th>Tipo</th><th class="num">Monto</th></tr></thead>
+          <tbody>${data.recent_transfers.map(t => `
+            <tr>
+              <td class="muted">T${t.season} · F${t.round_num}</td>
+              <td><strong>${esc(t.player_name)}</strong></td>
+              <td>${esc(t.from_team_name)}</td>
+              <td><strong>${esc(t.to_team_name)}</strong></td>
+              <td><span class="badge badge-cyan">${esc(t.kind)}</span></td>
+              <td class="num">${t.fee ? fmtMoney(t.fee) : "Gratis"}</td>
+            </tr>`).join("")}
+          </tbody>
+        </table>` : '<div class="muted">Aún no se han concretado fichajes en esta carrera.</div>'}
+    </div>
+  `;
+}
+
+function searchTransfers() {
+  renderTransfers(
+    document.getElementById("tr-q").value.trim(),
+    document.getElementById("tr-pos").value,
+    Number(document.getElementById("tr-ovr").value || 60),
+    Number(document.getElementById("tr-age").value || 45),
+    document.getElementById("tr-free").checked
+  );
+}
+
+function openTransferOfferModal(pid) {
+  const p = (state._transferPlayers || []).find(x => x.player_id === pid);
+  if (!p) return;
+  const isFree = p.team_id === 0;
+  openModal(`
+    <div class="modal-head">
+      <h3>Negociar por ${esc(p.name)} (${p.ovr} OVR)</h3>
+      <button class="btn btn-ghost btn-sm" onclick="closeModal()">✕</button>
+    </div>
+    <p class="muted" style="margin-bottom:14px;">Club actual: <strong>${esc(p.team_name)}</strong> · Valor estimado: <strong>${fmtMoney(p.market_value)}</strong> · Salario actual: <strong>${fmtMoney(p.wage)}/año</strong></p>
+
+    <div class="form-row">
+      <label>Tipo de operación</label>
+      <select id="off-kind" onchange="onOfferKindChange(${p.market_value}, ${isFree})">
+        <option value="transfer">${isFree ? "Fichaje Libre (€0)" : "Compra Definitiva"}</option>
+        ${isFree ? "" : '<option value="loan">Préstamo (1 temporada)</option>'}
+      </select>
+    </div>
+    <div class="form-row">
+      <label>Oferta al club (€)</label>
+      <input id="off-fee" type="number" step="50000" value="${isFree ? 0 : p.market_value}" ${isFree ? "readonly" : ""} />
+    </div>
+    <div class="form-row">
+      <label>Salario anual ofrecido al jugador (€)</label>
+      <input id="off-wage" type="number" step="5000" value="${Math.round(p.wage * 1.05)}" />
+    </div>
+    <div id="off-response" style="margin:12px 0;"></div>
+    <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px;">
+      <button class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
+      <button class="btn btn-primary" onclick="submitTransferOffer(${p.player_id})">Enviar Oferta</button>
+    </div>
+  `);
+}
+
+function onOfferKindChange(val, isFree) {
+  const kind = document.getElementById("off-kind").value;
+  document.getElementById("off-fee").value = kind === "loan" ? Math.round(val * 0.14) : (isFree ? 0 : val);
+}
+
+async function submitTransferOffer(pid) {
+  try {
+    const res = await api(`/api/careers/${state.careerId}/transfers/offer`, {
+      method: "POST",
+      body: JSON.stringify({
+        player_id: pid,
+        kind: document.getElementById("off-kind").value,
+        fee: Number(document.getElementById("off-fee").value || 0),
+        wage: Number(document.getElementById("off-wage").value || 50000),
+      }),
+    });
+    if (res.accepted) {
+      toast(res.message);
+      closeModal();
+      await refreshDashboard();
+      renderTransfers();
+    } else {
+      document.getElementById("off-response").innerHTML = `<div class="news-item cat-injury">${esc(res.message)}</div>`;
+      if (res.counter_fee != null) document.getElementById("off-fee").value = res.counter_fee;
+      if (res.counter_wage != null) document.getElementById("off-wage").value = res.counter_wage;
+    }
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+// ------------------------------------------------------------------ VIEW: FINANCES & CONTRACTS
+
+async function renderFinances() {
+  const data = await api(`/api/careers/${state.careerId}/finances`);
+  state._financeContracts = data.squad_contracts || [];
+  const el = document.getElementById("view-content");
+  if (!data.team) {
+    el.innerHTML = `<div class="panel"><div class="muted">No hay club seleccionado en esta partida.</div></div>`;
+    return;
+  }
+
+  el.innerHTML = `
+    <div class="stat-cards">
+      <div class="stat-card"><div class="lbl">Presupuesto Disponible</div><div class="val" style="color:#34d399;">${fmtMoney(data.team.budget)}</div></div>
+      <div class="stat-card"><div class="lbl">Masa Salarial Anual</div><div class="val">${fmtMoney(data.wage_total)}</div></div>
+      <div class="stat-card"><div class="lbl">Prestigio del Club</div><div class="val">${data.team.prestige} / 99</div></div>
+    </div>
+
+    <div class="wizard-grid">
+      <div class="panel">
+        <div class="panel-head"><h2>Contratos del Plantel</h2></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Jugador</th><th class="num">OVR</th><th class="num">Salario</th><th class="num">Resta</th><th></th></tr></thead>
+            <tbody>
+              ${data.squad_contracts.map(p => `
+                <tr>
+                  <td><strong>${esc(p.name)}</strong> <span class="muted">${p.reg_pos}</span></td>
+                  <td class="num">${p.ovr}</td>
+                  <td class="num">${fmtMoney(p.wage)}</td>
+                  <td class="num">${p.loan_from_team_id ? '<span class="badge badge-cyan">Préstamo</span>' : `<span class="badge ${p.contract_years <= 1 ? "badge-red" : "badge-green"}">${p.contract_years} año(s)</span>`}</td>
+                  <td>${p.loan_from_team_id ? "" : `<button class="btn btn-ghost btn-sm" onclick="renewContractPrompt(${p.player_id})">Renovar</button>`}</td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>Libro Contable (Últimos movimientos)</h2></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Fecha</th><th>Detalle</th><th class="num">Monto</th></tr></thead>
+            <tbody>
+              ${data.ledger.map(l => `
+                <tr>
+                  <td class="muted">T${l.season}·F${l.round_num}</td>
+                  <td>${esc(l.description)}</td>
+                  <td class="num" style="color:${l.amount >= 0 ? "#34d399" : "#f87171"};font-weight:700;">${l.amount >= 0 ? "+" : ""}${fmtMoney(l.amount)}</td>
+                </tr>`).join("") || '<tr><td colspan="3" class="muted">Sin movimientos registrados aún.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+async function renewContractPrompt(pid) {
+  const p = (state._financeContracts || []).find(x => x.player_id === pid);
+  if (!p) return;
+  const years = prompt(`¿Por cuántos años quieres renovar a ${p.name}? (1-5)`, "3");
+  if (!years) return;
+  const wage = prompt(`Salario anual ofrecido a ${p.name} (€):`, String(Math.round(p.wage * 1.05)));
+  if (!wage) return;
+  try {
+    const res = await api(`/api/careers/${state.careerId}/contracts/renew`, {
+      method: "POST",
+      body: JSON.stringify({ player_id: pid, years: Number(years), wage: Number(wage) }),
+    });
+    toast(res.message, !res.accepted);
+    if (res.accepted) renderFinances();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+// ------------------------------------------------------------------ VIEW: PES 2013 BRIDGE & SETTINGS
+
+async function renderBridge() {
+  await refreshDashboard();
+  const m = state.dashboard.meta;
+  const f = state.dashboard.features;
+  const el = document.getElementById("view-content");
+
+  el.innerHTML = `
+    <div class="wizard-grid">
+      <div class="panel">
+        <div class="panel-head"><h2>Estado del Puente PES 2013</h2></div>
+        <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:16px;">
+          <div><span class="muted">Archivo EDIT.bin:</span><br/><code>${esc(m.edit_path)}</code></div>
+          <div><span class="muted">Carpeta PES 2013:</span><br/><code>${esc(m.game_dir || "No configurada")}</code></div>
+          <div><span class="muted">Proceso pes2013.exe:</span> <span class="pill ${m.pes2013_running ? "pill-green" : "pill-muted"}">${m.pes2013_running ? "● En ejecución" : "Cerrado"}</span></div>
+          <div><span class="muted">Última sincronización:</span> <strong>${esc(m.last_sync_at || "Nunca")}</strong></div>
+          <div><span class="muted">Respaldo original intacto:</span> <span class="pill ${m.backup_exists ? "pill-green" : "pill-gold"}">${m.backup_exists ? "✓ EDIT.bin.pes13manager-original protegido" : "Se creará automáticamente en el primer sync"}</span></div>
+        </div>
+
+        <div style="display:flex;flex-wrap:wrap;gap:10px;">
+          <button class="btn btn-primary" onclick="syncEditBin(false)">Sincronizar Planteles y Tácticas a EDIT.bin</button>
+          <button class="btn btn-secondary" onclick="launchPesOnly()">🚀 Lanzar PES 2013</button>
+          <button class="btn btn-danger" onclick="restoreOriginalEditBin()">↩ Restaurar EDIT.bin Original</button>
+        </div>
+        <p class="muted" style="margin-top:14px;font-size:0.82rem;">
+          <strong>Cómo funciona el flujo de partido:</strong> Antes de jugar, pulsa <em>Preparar EDIT.bin y Jugar en PES 2013</em>. La app respalda tu <code>EDIT.bin</code> original, escribe traspasos, dorsales, crecimiento de jugadores y el XI titular de ambos equipos (sacando lesionados y suspendidos), y abre el juego. Juegas en <strong>Partido de Exhibición</strong> y luego registras el marcador aquí.
+        </p>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>Módulos de la Carrera (Estilo CalcioM)</h2></div>
+        <p class="muted" style="margin-bottom:14px;">Puedes activar o desactivar sistemas en cualquier momento (por ejemplo, convertir una Liga Normal en Liga Máster o viceversa):</p>
+        <div class="toggles-grid" style="grid-template-columns:1fr;gap:10px;">
+          <label class="toggle"><input id="set-finances" type="checkbox" ${f.finances ? "checked" : ""} /> <span>Finanzas, presupuesto y premios económicos</span></label>
+          <label class="toggle"><input id="set-transfers" type="checkbox" ${f.transfers ? "checked" : ""} /> <span>Mercado de fichajes, préstamos y contratos</span></label>
+          <label class="toggle"><input id="set-fatigue" type="checkbox" ${f.fatigue ? "checked" : ""} /> <span>Fatiga / resistencia entre partidos</span></label>
+          <label class="toggle"><input id="set-injuries" type="checkbox" ${f.injuries ? "checked" : ""} /> <span>Lesiones de partido</span></label>
+          <label class="toggle"><input id="set-development" type="checkbox" ${f.development ? "checked" : ""} /> <span>Desarrollo y envejecimiento de jugadores (OVR)</span></label>
+          <label class="toggle"><input id="set-suspensions" type="checkbox" ${f.suspensions ? "checked" : ""} /> <span>Suspensiones por tarjetas amarillas / rojas</span></label>
+        </div>
+        <div style="margin-top:16px;">
+          <button class="btn btn-primary" onclick="saveFeatureToggles()">Guardar Preferencias</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+async function saveFeatureToggles() {
+  try {
+    await api(`/api/careers/${state.careerId}/settings/features`, {
+      method: "POST",
+      body: JSON.stringify({
+        finances: document.getElementById("set-finances").checked,
+        transfers: document.getElementById("set-transfers").checked,
+        fatigue: document.getElementById("set-fatigue").checked,
+        injuries: document.getElementById("set-injuries").checked,
+        development: document.getElementById("set-development").checked,
+        suspensions: document.getElementById("set-suspensions").checked,
+      }),
+    });
+    toast("Módulos de la carrera actualizados.");
+    await refreshDashboard();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+// ------------------------------------------------------------------ MATCH ACTIONS & MODALS
+
+async function syncEditBin(launchGame = false, fixtureId = null) {
+  try {
+    const res = await api(`/api/careers/${state.careerId}/pes/sync`, {
+      method: "POST",
+      body: JSON.stringify({ fixture_id: fixtureId, launch_game: launchGame }),
+    });
+    let msg = `EDIT.bin sincronizado (${res.teams_written} clubes`;
+    if (res.players_updated) msg += `, ${res.players_updated} jugadores con progresión`;
+    msg += ").";
+    if (res.launch_message) msg += " " + res.launch_message;
+    toast(msg);
+    if (res.warnings?.length) {
+      toast("Ajuste de XI: " + res.warnings[0]);
+    }
+    await refreshDashboard();
+    if (state.currentView === "bridge") renderBridge();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function syncAndLaunchMatch(fixtureId) {
+  syncEditBin(true, fixtureId);
+}
+
+async function launchPesOnly() {
+  try {
+    const res = await api("/api/system/launch_pes", {
+      method: "POST",
+      body: JSON.stringify({ game_dir: state.dashboard.meta.game_dir }),
+    });
+    toast(res.message);
+    await refreshDashboard();
+    if (state.currentView === "bridge") renderBridge();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function restoreOriginalEditBin() {
+  if (!confirm("¿Restaurar EDIT.bin a la copia original previa a Master League+?")) return;
+  try {
+    const res = await api("/api/system/restore_editbin", {
+      method: "POST",
+      body: JSON.stringify({ edit_path: state.dashboard.meta.edit_path }),
+    });
+    toast(res.message);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function simulateMatchAction(fixtureId) {
+  try {
+    const res = await api(`/api/careers/${state.careerId}/match/simulate`, {
+      method: "POST",
+      body: JSON.stringify({ fixture_id: fixtureId, advance_round: true }),
+    });
+    const f = res.fixture;
+    toast(`Resultado simulado: ${f.home_goals} - ${f.away_goals}`);
+    await switchView(state.currentView);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function advanceRoundAction() {
+  try {
+    const res = await api(`/api/careers/${state.careerId}/round/advance`, { method: "POST", body: "{}" });
+    toast(`Fecha completada (${res.simulated_matches} partidos simulados).`);
+    await switchView(state.currentView);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function nextSeasonAction() {
+  if (!confirm("¿Cerrar la temporada actual (aplicar ascensos/descensos, premios y envejecimiento) e iniciar la siguiente temporada?")) return;
+  try {
+    const res = await api(`/api/careers/${state.careerId}/season/next`, { method: "POST", body: "{}" });
+    toast(`¡Temporada ${res.season_label} iniciada con éxito!`);
+    await switchView("dashboard");
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+// Record Match Modal
+let _recModalData = null;
+
+async function openRecordMatchModal(fixtureId) {
+  try {
+    const data = await api(`/api/careers/${state.careerId}/fixture/${fixtureId}`);
+    _recModalData = data;
+    const f = data.fixture;
+    const isKnockout = f.comp_type === "cup" || f.comp_type === "playoff";
+
+    openModal(`
+      <div class="modal-head">
+        <h3>Registrar Resultado · ${esc(f.comp_name)} (${esc(f.round_label)})</h3>
+        <button class="btn btn-ghost btn-sm" onclick="closeModal()">✕</button>
+      </div>
+
+      <div class="score-inputs">
+        <div style="text-align:center;">
+          ${crestImg(f.home_team_id, "crest crest-lg")}
+          <div style="font-weight:700;margin-top:4px;">${esc(f.home_name)}</div>
+        </div>
+        <input id="rec-hg" type="number" min="0" max="20" value="0" onchange="onRecScoreChange()" />
+        <span style="font-size:1.4rem;font-weight:900;color:var(--muted);">-</span>
+        <input id="rec-ag" type="number" min="0" max="20" value="0" onchange="onRecScoreChange()" />
+        <div style="text-align:center;">
+          ${crestImg(f.away_team_id, "crest crest-lg")}
+          <div style="font-weight:700;margin-top:4px;">${esc(f.away_name)}</div>
+        </div>
+      </div>
+
+      ${isKnockout ? `
+        <div id="rec-pen-box" class="card-sub hidden" style="margin-bottom:14px;">
+          <div style="display:flex;gap:12px;align-items:center;justify-content:center;">
+            <span class="muted">Definición por penales:</span>
+            <input id="rec-hpen" type="number" min="0" max="20" placeholder="Local" style="width:80px;" />
+            <span>-</span>
+            <input id="rec-apen" type="number" min="0" max="20" placeholder="Visita" style="width:80px;" />
+          </div>
+        </div>` : ""}
+
+      <div class="card-sub" style="margin-bottom:14px;">
+        <div class="panel-head" style="margin-bottom:8px;">
+          <h3 style="margin:0;">Goles, Tarjetas y Lesiones</h3>
+          <div style="display:flex;gap:6px;">
+            <button class="btn btn-secondary btn-sm" onclick="addRecEventRow('goal')">+ Gol</button>
+            <button class="btn btn-ghost btn-sm" onclick="addRecEventRow('yellow')">+ 🟨 Amarilla</button>
+            <button class="btn btn-ghost btn-sm" onclick="addRecEventRow('red')">+ 🟥 Roja</button>
+            <button class="btn btn-ghost btn-sm" onclick="addRecEventRow('injury')">+ 🏥 Lesión</button>
+          </div>
+        </div>
+        <div id="rec-events-list"></div>
+      </div>
+
+      <div class="form-row-inline" style="margin-bottom:14px;">
+        <div><label>Tiros Local</label><input id="rec-hshots" type="number" min="0" placeholder="Opcional" /></div>
+        <div><label>Tiros Visita</label><input id="rec-ashots" type="number" min="0" placeholder="Opcional" /></div>
+        <div><label>Posesión Local (%)</label><input id="rec-hposs" type="number" min="10" max="90" placeholder="50" /></div>
+      </div>
+
+      <label class="toggle" style="margin-bottom:16px;">
+        <input id="rec-advance" type="checkbox" checked />
+        <span>Simular automáticamente el resto de la fecha y avanzar al guardar</span>
+      </label>
+
+      <div style="display:flex;justify-content:flex-end;gap:10px;">
+        <button class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
+        <button class="btn btn-primary" onclick="submitMatchResult(${f.id})">Guardar Resultado</button>
+      </div>
+    `);
+    onRecScoreChange();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function onRecScoreChange() {
+  const pb = document.getElementById("rec-pen-box");
+  if (!pb) return;
+  const hg = Number(document.getElementById("rec-hg").value || 0);
+  const ag = Number(document.getElementById("rec-ag").value || 0);
+  pb.classList.toggle("hidden", hg !== ag);
+}
+
+function addRecEventRow(defaultType = "goal") {
+  const f = _recModalData.fixture;
+  const list = document.getElementById("rec-events-list");
+  const idx = list.children.length;
+  const row = document.createElement("div");
+  row.className = "event-row";
+  row.innerHTML = `
+    <input type="number" class="ev-min" min="1" max="120" value="${Math.min(90, 15 + idx * 14)}" title="Minuto" />
+    <select class="ev-type">
+      <option value="goal" ${defaultType === "goal" ? "selected" : ""}>⚽ Gol</option>
+      <option value="penalty_goal">⚽ Penal</option>
+      <option value="yellow" ${defaultType === "yellow" ? "selected" : ""}>🟨 Amarilla</option>
+      <option value="red" ${defaultType === "red" ? "selected" : ""}>🟥 Roja</option>
+      <option value="injury" ${defaultType === "injury" ? "selected" : ""}>🏥 Lesión</option>
+    </select>
+    <select class="ev-team" onchange="populateEventPlayers(this)">
+      <option value="${f.home_team_id}">${esc(f.home_name)}</option>
+      <option value="${f.away_team_id}">${esc(f.away_name)}</option>
+    </select>
+    <div style="display:flex;gap:5px;">
+      <select class="ev-player"></select>
+      <select class="ev-assist" title="Asistencia (opcional)"></select>
+    </div>
+    <button class="btn btn-danger btn-sm" onclick="this.parentElement.remove()">✕</button>
+  `;
+  list.appendChild(row);
+  populateEventPlayers(row.querySelector(".ev-team"));
+}
+
+function populateEventPlayers(teamSel) {
+  const row = teamSel.closest(".event-row");
+  const tid = Number(teamSel.value);
+  const sq = tid === _recModalData.fixture.home_team_id ? _recModalData.home_squad : _recModalData.away_squad;
+  const opts = sq.map(p => `<option value="${p.player_id}">#${p.shirt_number} ${esc(p.name)} (${p.reg_pos})</option>`).join("");
+  row.querySelector(".ev-player").innerHTML = opts;
+  row.querySelector(".ev-assist").innerHTML = `<option value="0">— Asist.</option>` + opts;
+}
+
+async function submitMatchResult(fixtureId) {
+  const rows = [...document.querySelectorAll("#rec-events-list .event-row")];
+  const events = rows.map(r => ({
+    minute: Number(r.querySelector(".ev-min").value || 45),
+    event_type: r.querySelector(".ev-type").value,
+    team_id: Number(r.querySelector(".ev-team").value),
+    player_id: Number(r.querySelector(".ev-player").value),
+    assist_player_id: Number(r.querySelector(".ev-assist").value || 0),
+    detail: r.querySelector(".ev-type").value === "injury" ? "2" : "",
+  }));
+
+  try {
+    await api(`/api/careers/${state.careerId}/match/record`, {
+      method: "POST",
+      body: JSON.stringify({
+        fixture_id: fixtureId,
+        home_goals: Number(document.getElementById("rec-hg").value || 0),
+        away_goals: Number(document.getElementById("rec-ag").value || 0),
+        home_pen: document.getElementById("rec-hpen")?.value || null,
+        away_pen: document.getElementById("rec-apen")?.value || null,
+        home_shots: document.getElementById("rec-hshots").value || null,
+        away_shots: document.getElementById("rec-ashots").value || null,
+        home_possession: document.getElementById("rec-hposs").value || null,
+        events,
+        played_in_pes: true,
+        advance_round: document.getElementById("rec-advance").checked,
+      }),
+    });
+    toast("¡Resultado guardado correctamente!");
+    closeModal();
+    await switchView(state.currentView);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function openMatchReportModal(fixtureId) {
+  try {
+    const data = await api(`/api/careers/${state.careerId}/fixture/${fixtureId}`);
+    const f = data.fixture;
+    const evIcon = t => ({ goal: "⚽", penalty_goal: "⚽ (P)", yellow: "🟨", red: "🟥", injury: "🏥" }[t] || "•");
+    openModal(`
+      <div class="modal-head">
+        <h3>${esc(f.comp_name)} · ${esc(f.round_label)}</h3>
+        <button class="btn btn-ghost btn-sm" onclick="closeModal()">✕</button>
+      </div>
+      <div class="match-versus" style="margin-bottom:16px;">
+        <div class="match-side">${crestImg(f.home_team_id, "crest crest-lg")}<strong>${esc(f.home_name)}</strong></div>
+        <div class="vs-chip" style="font-size:1.6rem;color:#fff;">${f.home_goals} - ${f.away_goals}</div>
+        <div class="match-side">${crestImg(f.away_team_id, "crest crest-lg")}<strong>${esc(f.away_name)}</strong></div>
+      </div>
+      ${f.home_possession != null ? `
+        <div class="stat-cards">
+          <div class="stat-card"><div class="lbl">Posesión</div><div class="val">${f.home_possession}% — ${100 - f.home_possession}%</div></div>
+          <div class="stat-card"><div class="lbl">Tiros</div><div class="val">${f.home_shots ?? "-"} — ${f.away_shots ?? "-"}</div></div>
+          <div class="stat-card"><div class="lbl">Origen</div><div class="val">${f.played_in_pes ? "🎮 PES 2013" : "⚡ Simulado"}</div></div>
+        </div>` : ""}
+      <h4 style="margin-bottom:8px;color:#93c5fd;">Eventos del Partido</h4>
+      ${data.events.length ? data.events.map(e => `
+        <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid rgba(38,54,84,0.45);font-size:0.88rem;">
+          <span><strong>${e.minute}'</strong> ${evIcon(e.event_type)} ${esc(e.player_name || "Jugador")} ${e.assist_name ? `<span class="muted">(asist. ${esc(e.assist_name)})</span>` : ""}</span>
+          <span class="muted">${e.team_id === f.home_team_id ? esc(f.home_abbr) : esc(f.away_abbr)}</span>
+        </div>`).join("") : '<div class="muted">Sin eventos registrados.</div>'}
+    `);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+// ------------------------------------------------------------------ Boot
+loadLauncher();
