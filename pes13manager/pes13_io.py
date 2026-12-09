@@ -1182,7 +1182,7 @@ def uninstall_kitserver_mlplus(game_dir: str) -> Tuple[bool, str]:
     return True, "Módulo mlplus.dll desinstalado limpiamente de Kitserver."
 
 
-def write_kitserver_match_trigger(game_dir: str, home_id: int, away_id: int, user_side: str = "home", pad_nav: bool = False) -> Optional[str]:
+def write_kitserver_match_trigger(game_dir: str, home_id: int, away_id: int, user_side: str = "home", pad_nav: bool = False, pad_cross: int = 1, pad_circle: int = 0) -> Optional[str]:
     ks = _kitserver_dir(game_dir)
     if not ks:
         return None
@@ -1194,6 +1194,8 @@ def write_kitserver_match_trigger(game_dir: str, home_id: int, away_id: int, use
             f"away={int(away_id)}\n"
             f"user_side={user_side}\n"
             f"pad_nav={1 if pad_nav else 0}\n"
+            f"pad_cross={int(pad_cross)}\n"
+            f"pad_circle={int(pad_circle)}\n"
         )
     return trig
 

@@ -1635,7 +1635,7 @@ async function renderBridge() {
           <div>
             <span class="muted">Estado de Kitserver 13:</span>
             ${ks.has_kitserver
-              ? `<span class="pill ${ks.dll_installed && ks.config_enabled && !ks.dll_outdated ? "pill-green" : "pill-cyan"}">${ks.dll_installed && ks.config_enabled ? (ks.dll_outdated ? "↻ mlplus.dll desactualizado (se actualizará automáticamente al lanzar)" : "✓ mlplus.dll v3 instalado y activo (Opción B + XInput)") : "Kitserver detectado (mlplus.dll se instalará al lanzar)"}</span>`
+              ? `<span class="pill ${ks.dll_installed && ks.config_enabled && !ks.dll_outdated ? "pill-green" : "pill-cyan"}">${ks.dll_installed && ks.config_enabled ? (ks.dll_outdated ? "↻ mlplus.dll desactualizado (se actualizará automáticamente al lanzar)" : "✓ mlplus.dll v4 instalado y activo (Opción B + XInput)") : "Kitserver detectado (mlplus.dll se instalará al lanzar)"}</span>`
               : `<span class="pill pill-gold">Sin Kitserver — usará Opción A (inyector externo Win32)</span>`}
           </div>
           <div class="form-row">

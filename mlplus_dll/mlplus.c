@@ -1,9 +1,10 @@
-/* mlplus.dll v3 - Kitserver 13 module for Master League+ (PES 2013 v1.04), 32-bit.
+/* mlplus.dll v4 - Kitserver 13 module for Master League+ (PES 2013 v1.04), 32-bit.
  *
  * Reads kitserver\mlplus_match.txt (home, away, user_side, pad_nav). Without it: no hooks.
  * With it: pins both teams in memory and, when pad_nav=1, presses virtual buttons on the
  * gamepad (DirectInput GetDeviceState + XInput) to pass the online notice (B), pick the
- * side (d-pad + A) and confirm team selection (A). It never presses anything on 3/18
+ * side (d-pad + confirm) and confirm team selection. Confirm / back are the DirectInput
+ * button numbers the player has in settings.dat (pad_cross, pad_circle in the trigger file). It never presses anything on 3/18
  * (stadium / ball screen), so the match is started by the player.
  *
  * Build: i686-w64-mingw32-gcc -O2 -shared -static-libgcc -s -o ../assets/mlplus.dll mlplus.c -ldxguid
@@ -37,6 +38,7 @@ static GetStateFn g_origA, g_origW;
 static XGetState g_origX;
 static char g_dir[MAX_PATH];
 static volatile LONG g_pad_reads, g_x_reads, g_pad_size;
+static int g_cross = 1, g_circle = 0; /* DirectInput button indexes */
 
 static void logf_(const char *fmt, ...) {
     char path[MAX_PATH + 32];
@@ -66,8 +68,8 @@ static void inject_dinput(void *dev, DWORD size, void *data) {
     if (size != sizeof(DIJOYSTATE) && size != sizeof(DIJOYSTATE2)) return;
     InterlockedIncrement(&g_pad_reads);
     g_pad_size = (LONG)size;
-    if (press == PAD_A) p[48 + 0] = 0x80;
-    else if (press == PAD_B) p[48 + 1] = 0x80;
+    if (press == PAD_A) p[48 + g_cross] = 0x80;
+    else if (press == PAD_B) p[48 + g_circle] = 0x80;
     else if (press == PAD_LEFT || press == PAD_RIGHT) {
         *(DWORD *)(p + 32) = press == PAD_LEFT ? 27000 : 9000; /* POV hat */
         memset(&range, 0, sizeof range);
@@ -173,11 +175,15 @@ static DWORD WINAPI worker(LPVOID unused) {
         sscanf(line, "away=%d", &away);
         sscanf(line, "user_side=%15s", side);
         sscanf(line, "pad_nav=%d", &pad_nav);
+        sscanf(line, "pad_cross=%d", &g_cross);
+        sscanf(line, "pad_circle=%d", &g_circle);
     }
     fclose(f);
     DeleteFileA(path);
     if (home <= 0 || away <= 0) return 0;
-    logf_("v3: home=%d away=%d lado=%s pad_nav=%d", home, away, side, pad_nav);
+    if (g_cross < 0 || g_cross > 31) g_cross = 1;
+    if (g_circle < 0 || g_circle > 31) g_circle = 0;
+    logf_("v4: home=%d away=%d lado=%s pad_nav=%d confirmar=%d volver=%d", home, away, side, pad_nav, g_cross, g_circle);
     if (pad_nav) {
         void *orig = NULL;
         hook_dinput();
@@ -199,6 +205,7 @@ static DWORD WINAPI worker(LPVOID unused) {
             logf_("estado %lu/%lu lecturas mando di=%ld(%ld bytes) xi=%ld",
                   mode, screen, g_pad_reads, g_pad_size, g_x_reads);
         }
+        if (side_tries && mode == 2 && screen == 3) { logf_("volvio atras desde bandos: dejo de usar el mando"); pad_nav = 0; }
         if (mode == 3 && screen == 18) { logf_("pre-partido: no se aprieta nada mas"); break; }
         write_teams((WORD)home, (WORD)away);
         if (!pad_nav || now - entered < 800 || now - last < 1500) continue;

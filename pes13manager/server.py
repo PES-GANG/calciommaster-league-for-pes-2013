@@ -896,7 +896,12 @@ class ManagerHandler(BaseHTTPRequestHandler):
                             install_kitserver_mlplus(game_dir)
                         # the DLL pins the teams and drives the gamepad; the app sends the keyboard presses
                         pad_by_dll = auto_nav and membridge.is_gamepad_connected()
-                        write_kitserver_match_trigger(game_dir, h_id, a_id, user_side=user_side, pad_nav=pad_by_dll)
+                        settings = os.path.join(os.path.dirname(os.path.dirname(res["edit_path"])), "settings.dat")
+                        buttons = membridge.read_pad_buttons(settings)
+                        write_kitserver_match_trigger(
+                            game_dir, h_id, a_id, user_side=user_side, pad_nav=pad_by_dll,
+                            pad_cross=buttons["cross"], pad_circle=buttons["circle"],
+                        )
                         chosen_direct = "kitserver"
                     elif direct_mode in ("external", "auto"):
                         chosen_direct = "external"

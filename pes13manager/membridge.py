@@ -603,6 +603,28 @@ def read_menu_keys(settings_path: str) -> Dict[str, int]:
     return keys
 
 
+def read_pad_buttons(settings_path: str) -> Dict[str, int]:
+    """DirectInput button numbers of the player's gamepad, from settings.dat.
+
+    The gamepad block follows the keyboard one (16-byte GUID + 24 entries of 4 bytes).
+    """
+    buttons = {"cross": 1, "circle": 0}
+    try:
+        with open(settings_path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return buttons
+    base = data.find(_KEYBOARD_GUID)
+    if base < 0:
+        return buttons
+    base += 112
+    for name, action in (("circle", 1), ("cross", 2)):
+        entry = data[base + 16 + 4 * action: base + 20 + 4 * action]
+        if len(entry) == 4 and entry[3] == action and entry[1] < 32:
+            buttons[name] = entry[1]
+    return buttons
+
+
 def _tap_dik(dik: int) -> None:
     _send_scancode_ext(dik & 0x7F, bool(dik & 0x80))
 
