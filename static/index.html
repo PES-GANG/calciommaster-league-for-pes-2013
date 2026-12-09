@@ -33,7 +33,7 @@
         </div>
         <div id="careers-grid" class="careers-grid"></div>
         <div class="muted" style="margin-top:16px;font-size:0.78rem;text-align:right;">
-          Master League+ v0.1.0 · Inspirado en <a href="https://github.com/FabianZettl/calciom" target="_blank" style="color:var(--cyan);">CalcioM</a> (MIT) · Adaptado para PES 2013
+          Master League+ v0.1.1 · Inspirado en <a href="https://github.com/FabianZettl/calciom" target="_blank" style="color:var(--cyan);">CalcioM</a> (MIT) · Adaptado para PES 2013
         </div>
       </section>
 
@@ -54,7 +54,8 @@
             </div>
             <div class="form-row">
               <label>Carpeta de instalación (donde está pes2013.exe)</label>
-              <input id="wiz-game-dir" type="text" placeholder="D:\PES 2013" />
+              <select id="wiz-game-dir-pick" class="hidden" style="margin-bottom:6px;" onchange="onPickGameDir(this.value)"></select>
+              <input id="wiz-game-dir" type="text" placeholder="D:\PES Chilean Premier League" />
             </div>
             <div class="form-actions">
               <button class="btn btn-secondary" onclick="inspectEditBin()">Escanear ligas y escudos del EDIT.bin</button>

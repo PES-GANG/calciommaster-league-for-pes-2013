@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import binascii
 import glob
+import hashlib
 import io
 import os
 import re
@@ -626,7 +627,12 @@ def _read_img_entry(img_path: str, n: int) -> Optional[bytes]:
 def _kitserver_dir(game_dir: str) -> Optional[str]:
     if not game_dir:
         return None
-    for p in (game_dir, os.path.join(game_dir, "kitserver"), os.path.join(game_dir, "Kitserver")):
+    for p in (
+        game_dir,
+        os.path.join(game_dir, "kitserver"),
+        os.path.join(game_dir, "Kitserver"),
+        os.path.join(game_dir, "Server"),
+    ):
         if os.path.isfile(os.path.join(p, "config.txt")):
             return p
     return None
@@ -679,40 +685,72 @@ def _find_dlc(game_dir: str) -> Optional[str]:
 
 
 class EmblemExtractor:
-    """Loads & caches PES 2013 club emblems and league logos from EDIT.bin + afs2fs + img packs."""
+    """Loads & caches PES 2013 club emblems and league logos from EDIT.bin + afs2fs + img packs.
+
+    Automatically invalidates both in-memory packs and on-disk PNG cache whenever the
+    game_dir or any underlying emblem pack / afs2fs file changes on disk.
+    """
 
     def __init__(self, game_dir: str, cache_dir: str):
-        self.game_dir = game_dir
+        self.game_dir = os.path.normpath(game_dir or "")
         self.cache_dir = cache_dir
         os.makedirs(cache_dir, exist_ok=True)
         self._packs: Optional[List[Dict[str, bytes]]] = None
+        self._packs_sig: str = ""
 
-    def _load_packs(self) -> List[Dict[str, bytes]]:
-        if self._packs is not None:
-            return self._packs
-        packs: List[Dict[str, bytes]] = []
+    def _resolve_pack_sources(self) -> List[Tuple[str, Optional[str], Optional[int]]]:
+        """Returns ordered list of (kind, file_path, entry_id_or_none) for emblem packs."""
         ks = _kitserver_dir(self.game_dir)
         roots = _afs2fs_roots(ks) if ks else []
-        sources: List[bytes] = []
-
-        # Priority: dt0f #2739 (afs2fs -> DLC), then dt04 #77 (afs2fs -> img)
+        out: List[Tuple[str, Optional[str], Optional[int]]] = []
+        # Priority: dt0f #2739 (afs2fs -> DLC/img), then dt04 #77 (afs2fs -> img)
         for img_name, entry_id in (("dt0f.img", 2739), ("dt04.img", 77)):
-            raw = None
             p = _afs2fs_file(roots, img_name, entry_id) if roots else None
             if p and os.path.isfile(p):
-                with open(p, "rb") as f:
-                    raw = f.read()
+                out.append(("file", p, None))
             elif img_name == "dt0f.img":
                 dlc = _find_dlc(self.game_dir)
-                if dlc:
-                    raw = _read_img_entry(dlc, entry_id)
+                if dlc and os.path.isfile(dlc):
+                    out.append(("afs", dlc, entry_id))
             else:
-                raw = _read_img_entry(os.path.join(self.game_dir or "", "img", img_name), entry_id)
-            if raw:
-                sources.append(raw)
+                img_p = os.path.join(self.game_dir, "img", img_name)
+                if os.path.isfile(img_p):
+                    out.append(("afs", img_p, entry_id))
+        return out
 
-        for src in sources:
+    def source_signature(self, edit_path: str = "") -> str:
+        parts = [self.game_dir.lower()]
+        for kind, p, eid in self._resolve_pack_sources():
+            if p and os.path.isfile(p):
+                try:
+                    st = os.stat(p)
+                    parts.append(f"{kind}:{p.lower()}:{eid}:{st.st_mtime_ns}:{st.st_size}")
+                except OSError:
+                    pass
+        if edit_path and os.path.isfile(edit_path):
             try:
+                st = os.stat(edit_path)
+                parts.append(f"edit:{edit_path.lower()}:{st.st_mtime_ns}:{st.st_size}")
+            except OSError:
+                pass
+        return hashlib.md5("|".join(parts).encode("utf-8")).hexdigest()[:12]
+
+    def _load_packs(self) -> List[Dict[str, bytes]]:
+        sig = self.source_signature()
+        if self._packs is not None and self._packs_sig == sig:
+            return self._packs
+        packs: List[Dict[str, bytes]] = []
+        for kind, p, eid in self._resolve_pack_sources():
+            if not p:
+                continue
+            try:
+                if kind == "file":
+                    with open(p, "rb") as f:
+                        src = f.read()
+                else:
+                    src = _read_img_entry(p, eid or 0)
+                if not src:
+                    continue
                 body = _unpack_entry(src)
                 cnt, st = struct.unpack_from("<II", body, 0)
                 idx_map: Dict[str, bytes] = {}
@@ -727,10 +765,13 @@ class EmblemExtractor:
             except Exception:
                 continue
         self._packs = packs
+        self._packs_sig = sig
         return packs
 
     def get_team_emblem_png(self, eb: EditBin, team_id: int) -> Optional[bytes]:
-        cache_path = os.path.join(self.cache_dir, f"team_{team_id}.png")
+        sig = self.source_signature(eb.path or "")
+        sub_cache = os.path.join(self.cache_dir, sig)
+        cache_path = os.path.join(sub_cache, f"team_{team_id}.png")
         if os.path.isfile(cache_path):
             with open(cache_path, "rb") as f:
                 return f.read()
@@ -765,6 +806,7 @@ class EmblemExtractor:
         img.save(buf, format="PNG")
         data = buf.getvalue()
         try:
+            os.makedirs(sub_cache, exist_ok=True)
             with open(cache_path, "wb") as f:
                 f.write(data)
         except OSError:
@@ -774,7 +816,9 @@ class EmblemExtractor:
     def get_league_logo_png(self, logo_entry: int) -> Optional[bytes]:
         if logo_entry < 0:
             return None
-        cache_path = os.path.join(self.cache_dir, f"league_{logo_entry}.png")
+        sig = self.source_signature()
+        sub_cache = os.path.join(self.cache_dir, sig)
+        cache_path = os.path.join(sub_cache, f"league_{logo_entry}.png")
         if os.path.isfile(cache_path):
             with open(cache_path, "rb") as f:
                 return f.read()
@@ -786,7 +830,7 @@ class EmblemExtractor:
             with open(p, "rb") as f:
                 raw = f.read()
         else:
-            raw = _read_img_entry(os.path.join(self.game_dir or "", "img", "dt04.img"), logo_entry)
+            raw = _read_img_entry(os.path.join(self.game_dir, "img", "dt04.img"), logo_entry)
         if not raw:
             return None
         try:
@@ -801,6 +845,7 @@ class EmblemExtractor:
             buf = io.BytesIO()
             img.save(buf, format="PNG")
             data = buf.getvalue()
+            os.makedirs(sub_cache, exist_ok=True)
             with open(cache_path, "wb") as f:
                 f.write(data)
             return data
@@ -810,24 +855,80 @@ class EmblemExtractor:
 
 # ------------------------------------------------------------------ Auto-detection & Process helpers
 
-def autodetect_paths() -> Dict[str, str]:
-    docs = os.path.join(os.path.expanduser("~"), "Documents", "KONAMI")
-    edit_candidates = [
-        os.path.join(docs, "Pro Evolution Soccer 2013", "save", "EDIT.bin"),
-        os.path.join(docs, "Pro Evolution Soccer 2013 mod 1", "save", "EDIT.bin"),
-        os.path.join(docs, "Pro Evolution Soccer 2013 og", "save", "EDIT.bin"),
-    ]
-    edit_path = next((p for p in edit_candidates if os.path.isfile(p)), "")
+def _install_freshness(game_dir: str) -> float:
+    """Scores a PES 2013 installation by newest modification time of its emblem packs / kitserver / exe."""
+    newest = 0.0
+    ks = _kitserver_dir(game_dir)
+    if ks:
+        roots = _afs2fs_roots(ks)
+        for img_name, entry_id in (("dt0f.img", 2739), ("dt04.img", 77)):
+            p = _afs2fs_file(roots, img_name, entry_id)
+            if p and os.path.isfile(p):
+                # Huge bonus for having active afs2fs emblem overrides
+                newest = max(newest, os.path.getmtime(p) + 1e9)
+    for rel in (
+        os.path.join("img", "dt0f.img"),
+        os.path.join("img", "dt04.img"),
+        "pes2013.exe",
+    ):
+        fp = os.path.join(game_dir, rel)
+        if os.path.isfile(fp):
+            newest = max(newest, os.path.getmtime(fp))
+    return newest
 
-    game_candidates = [
-        r"D:\PES 2013",
-        r"D:\Pro Evolution Soccer 2013 (Modded)",
-        r"C:\Program Files (x86)\KONAMI\Pro Evolution Soccer 2013",
-        r"C:\Program Files\KONAMI\Pro Evolution Soccer 2013",
-        r"D:\Program Files (x86)\KONAMI\Pro Evolution Soccer 2013",
+
+def find_all_pes2013_installs() -> List[str]:
+    """Discovers all PES 2013 installations across local drives, sorted newest/most active first."""
+    found: Dict[str, float] = {}
+    search_roots = [
+        r"D:\\",
+        r"C:\\",
+        r"E:\\",
+        r"C:\Program Files (x86)\KONAMI",
+        r"C:\Program Files\KONAMI",
+        r"D:\Games",
+        r"C:\Games",
     ]
-    game_dir = next((p for p in game_candidates if os.path.isfile(os.path.join(p, "pes2013.exe"))), "")
-    return {"edit_path": edit_path, "game_dir": game_dir}
+    for root in search_roots:
+        if not os.path.isdir(root):
+            continue
+        try:
+            for entry in os.scandir(root):
+                if not entry.is_dir():
+                    continue
+                exe = os.path.join(entry.path, "pes2013.exe")
+                if os.path.isfile(exe):
+                    norm = os.path.normpath(entry.path)
+                    if norm not in found:
+                        found[norm] = _install_freshness(norm)
+        except OSError:
+            continue
+    return [p for p, _ in sorted(found.items(), key=lambda kv: kv[1], reverse=True)]
+
+
+def autodetect_paths() -> Dict[str, object]:
+    docs = os.path.join(os.path.expanduser("~"), "Documents", "KONAMI")
+    edit_candidates: List[str] = []
+    if os.path.isdir(docs):
+        try:
+            for entry in os.scandir(docs):
+                if entry.is_dir() and "2013" in entry.name:
+                    ep = os.path.join(entry.path, "save", "EDIT.bin")
+                    if os.path.isfile(ep):
+                        edit_candidates.append(ep)
+        except OSError:
+            pass
+    edit_candidates.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    edit_path = edit_candidates[0] if edit_candidates else ""
+
+    installs = find_all_pes2013_installs()
+    game_dir = installs[0] if installs else ""
+    return {
+        "edit_path": edit_path,
+        "edit_paths": edit_candidates,
+        "game_dir": game_dir,
+        "game_dirs": installs,
+    }
 
 
 def is_pes2013_running() -> bool:

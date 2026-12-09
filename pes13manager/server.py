@@ -97,12 +97,17 @@ class ManagerHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def _send_bytes(self, data: bytes, content_type: str, cache: bool = False) -> None:
+    def _send_bytes(self, data: bytes, content_type: str, cache: bool = False, etag: Optional[str] = None) -> None:
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
-        if cache:
+        if etag:
+            self.send_header("ETag", f'"{etag}"')
+            self.send_header("Cache-Control", "no-cache")
+        elif cache:
             self.send_header("Cache-Control", "public, max-age=86400")
+        else:
+            self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
 
@@ -179,11 +184,18 @@ class ManagerHandler(BaseHTTPRequestHandler):
         if path == "/api/system/info":
             cfg = load_config()
             detected = autodetect_paths()
-            edit_path = cfg.get("edit_path") or detected["edit_path"]
-            game_dir = cfg.get("game_dir") or detected["game_dir"]
+            edit_path = cfg.get("edit_path") or str(detected["edit_path"])
+            game_dir = cfg.get("game_dir") or str(detected["game_dir"])
+            if game_dir and not os.path.isfile(os.path.join(game_dir, "pes2013.exe")):
+                game_dir = str(detected["game_dir"])
+            sig = _get_extractor(game_dir).source_signature(edit_path) if game_dir else ""
             self._send_json({
                 "edit_path": edit_path,
+                "edit_paths": detected.get("edit_paths", []),
                 "game_dir": game_dir,
+                "game_dirs": detected.get("game_dirs", []),
+                "detected_game_dir": str(detected["game_dir"]),
+                "emblem_sig": sig,
                 "edit_exists": bool(edit_path and os.path.isfile(edit_path)),
                 "game_exists": bool(game_dir and os.path.isfile(os.path.join(game_dir, "pes2013.exe"))),
                 "pes2013_running": is_pes2013_running(),
@@ -196,8 +208,8 @@ class ManagerHandler(BaseHTTPRequestHandler):
         if path == "/api/editbin/inspect":
             cfg = load_config()
             detected = autodetect_paths()
-            edit_path = (qs.get("edit_path", [""])[0] or cfg.get("edit_path") or detected["edit_path"]).strip()
-            game_dir = (qs.get("game_dir", [""])[0] or cfg.get("game_dir") or detected["game_dir"]).strip()
+            edit_path = (qs.get("edit_path", [""])[0] or cfg.get("edit_path") or str(detected["edit_path"])).strip()
+            game_dir = (qs.get("game_dir", [""])[0] or cfg.get("game_dir") or str(detected["game_dir"])).strip()
             if not edit_path or not os.path.isfile(edit_path):
                 self._send_json({"error": f"No se encontró EDIT.bin en: {edit_path}"}, status=400)
                 return
@@ -208,6 +220,8 @@ class ManagerHandler(BaseHTTPRequestHandler):
             save_config(cfg)
 
             eb = _get_editbin(edit_path)
+            ext = _get_extractor(game_dir)
+            sig = ext.source_signature(edit_path)
             leagues_out = []
             for lg in eb.leagues():
                 teams_list = []
@@ -235,6 +249,7 @@ class ManagerHandler(BaseHTTPRequestHandler):
             self._send_json({
                 "edit_path": edit_path,
                 "game_dir": game_dir,
+                "emblem_sig": sig,
                 "total_players": len(eb.pidx),
                 "total_teams": len(eb.teams),
                 "leagues": leagues_out,
@@ -246,14 +261,28 @@ class ManagerHandler(BaseHTTPRequestHandler):
             tid = int(tid_str)
             cfg = load_config()
             detected = autodetect_paths()
-            edit_path = cfg.get("edit_path") or detected["edit_path"]
-            game_dir = cfg.get("game_dir") or detected["game_dir"]
+            edit_path = (qs.get("edit_path", [""])[0] or "").strip()
+            game_dir = (qs.get("game_dir", [""])[0] or "").strip()
+            cid = (qs.get("cid", [""])[0] or "").strip()
+            if cid and (not game_dir or not edit_path):
+                try:
+                    cdb = _open_career(cid)
+                    try:
+                        edit_path = edit_path or (cdb.get_meta("edit_path") or "")
+                        game_dir = game_dir or (cdb.get_meta("game_dir") or "")
+                    finally:
+                        cdb.close()
+                except Exception:
+                    pass
+            edit_path = edit_path or cfg.get("edit_path") or str(detected["edit_path"])
+            game_dir = game_dir or cfg.get("game_dir") or str(detected["game_dir"])
             if edit_path and os.path.isfile(edit_path):
                 eb = _get_editbin(edit_path)
                 ext = _get_extractor(game_dir)
+                sig = ext.source_signature(edit_path)
                 png = ext.get_team_emblem_png(eb, tid)
                 if png:
-                    self._send_bytes(png, "image/png", cache=True)
+                    self._send_bytes(png, "image/png", etag=f"{sig}-{tid}")
                     return
             self.send_error(HTTPStatus.NOT_FOUND)
             return
@@ -263,11 +292,12 @@ class ManagerHandler(BaseHTTPRequestHandler):
             entry_id = int(entry_str)
             cfg = load_config()
             detected = autodetect_paths()
-            game_dir = cfg.get("game_dir") or detected["game_dir"]
+            game_dir = (qs.get("game_dir", [""])[0] or cfg.get("game_dir") or str(detected["game_dir"])).strip()
             ext = _get_extractor(game_dir)
+            sig = ext.source_signature()
             png = ext.get_league_logo_png(entry_id)
             if png:
-                self._send_bytes(png, "image/png", cache=True)
+                self._send_bytes(png, "image/png", etag=f"{sig}-lg{entry_id}")
                 return
             self.send_error(HTTPStatus.NOT_FOUND)
             return
@@ -349,6 +379,9 @@ class ManagerHandler(BaseHTTPRequestHandler):
                     ).fetchall()
                 ]
             edit_path = meta.get("edit_path", "")
+            game_dir = meta.get("game_dir", "")
+            emblem_sig = _get_extractor(game_dir).source_signature(edit_path) if game_dir else ""
+            detected = autodetect_paths()
             self._send_json({
                 "meta": {
                     "career_id": meta.get("career_id"),
@@ -364,7 +397,9 @@ class ManagerHandler(BaseHTTPRequestHandler):
                     "season_finished": meta.get("season_finished") == "true",
                     "last_sync_at": meta.get("last_sync_at", ""),
                     "edit_path": edit_path,
-                    "game_dir": meta.get("game_dir", ""),
+                    "game_dir": game_dir,
+                    "game_dirs": detected.get("game_dirs", []),
+                    "emblem_sig": emblem_sig,
                     "pes2013_running": is_pes2013_running(),
                     "backup_exists": bool(edit_path and os.path.isfile(edit_path + ".pes13manager-original")),
                 },
@@ -705,6 +740,28 @@ class ManagerHandler(BaseHTTPRequestHandler):
                 res["launch_ok"] = ok
                 res["launch_message"] = msg
             self._send_json(res)
+            return
+
+        if sub == "settings/paths":
+            new_edit = (body.get("edit_path") or "").strip()
+            new_game = (body.get("game_dir") or "").strip()
+            if new_edit:
+                if not os.path.isfile(new_edit):
+                    raise ValueError(f"No existe el archivo EDIT.bin: {new_edit}")
+                db.set_meta("edit_path", new_edit)
+            if new_game:
+                if not os.path.isdir(new_game):
+                    raise ValueError(f"No existe la carpeta del juego: {new_game}")
+                db.set_meta("game_dir", new_game)
+            db.commit()
+            cfg = load_config()
+            if new_edit:
+                cfg["edit_path"] = new_edit
+            if new_game:
+                cfg["game_dir"] = new_game
+            save_config(cfg)
+            sig = _get_extractor(db.get_meta("game_dir") or "").source_signature(db.get_meta("edit_path") or "")
+            self._send_json({"ok": True, "edit_path": db.get_meta("edit_path"), "game_dir": db.get_meta("game_dir"), "emblem_sig": sig})
             return
 
         if sub == "settings/features":

@@ -14,6 +14,8 @@ const state = {
   fixturesOnlyMine: false,
   squadTeamId: null,
   swapSelectedPlayerId: null,
+  emblemSig: "init",
+  wizardGameDir: "",
 };
 
 // ------------------------------------------------------------------ Helpers
@@ -70,9 +72,22 @@ function formArrow(f) {
   return `<span title="${item.title}" style="color:${item.color};font-weight:900;font-size:1rem;">${item.txt}</span>`;
 }
 
-function crestImg(teamId, cls = "crest") {
+function crestUrl(teamId, careerIdOverride = null) {
   if (!teamId) return "";
-  return `<img class="${cls}" src="/api/emblem/${teamId}.png" alt="" onerror="this.style.visibility='hidden'" />`;
+  const params = new URLSearchParams();
+  const cid = careerIdOverride || state.careerId;
+  if (cid) {
+    params.set("cid", cid);
+  } else if (state.wizardGameDir) {
+    params.set("game_dir", state.wizardGameDir);
+  }
+  params.set("v", state.emblemSig || "1");
+  return `/api/emblem/${teamId}.png?${params.toString()}`;
+}
+
+function crestImg(teamId, cls = "crest", careerIdOverride = null) {
+  if (!teamId) return "";
+  return `<img class="${cls}" src="${crestUrl(teamId, careerIdOverride)}" alt="" onerror="this.style.visibility='hidden'" />`;
 }
 
 function esc(s) {
@@ -96,6 +111,8 @@ async function loadLauncher() {
   try {
     const [sys, car] = await Promise.all([api("/api/system/info"), api("/api/careers")]);
     state.sysInfo = sys;
+    state.emblemSig = sys.emblem_sig || String(Date.now());
+    state.wizardGameDir = sys.game_dir || "";
     const pill = document.getElementById("launcher-pes-pill");
     if (sys.pes2013_running) {
       pill.className = "pill pill-green";
@@ -110,6 +127,13 @@ async function loadLauncher() {
 
     document.getElementById("wiz-edit-path").value = sys.edit_path || "";
     document.getElementById("wiz-game-dir").value = sys.game_dir || "";
+    const pick = document.getElementById("wiz-game-dir-pick");
+    if (sys.game_dirs && sys.game_dirs.length > 0) {
+      pick.classList.remove("hidden");
+      pick.innerHTML = sys.game_dirs.map(d => `<option value="${esc(d)}" ${d === sys.game_dir ? "selected" : ""}>Detectado: ${esc(d)}</option>`).join("");
+    } else {
+      pick.classList.add("hidden");
+    }
 
     const grid = document.getElementById("careers-grid");
     if (!car.careers.length) {
@@ -118,7 +142,7 @@ async function loadLauncher() {
       grid.innerHTML = car.careers.map(c => `
         <div class="career-card">
           <div class="career-card-top">
-            ${c.user_team_id ? crestImg(c.user_team_id, "crest crest-md") : '<div class="brand-badge" style="width:36px;height:36px;font-size:0.7rem;">LIGA</div>'}
+            ${c.user_team_id ? crestImg(c.user_team_id, "crest crest-md", c.id) : '<div class="brand-badge" style="width:36px;height:36px;font-size:0.7rem;">LIGA</div>'}
             <div>
               <div style="font-weight:800;font-size:1rem;">${esc(c.name)}</div>
               <div class="muted">${esc(c.user_team_name)} · ${esc(c.main_division)}</div>
@@ -169,6 +193,13 @@ function selectWizardMode(mode) {
   }
 }
 
+function onPickGameDir(val) {
+  if (!val) return;
+  document.getElementById("wiz-game-dir").value = val;
+  state.wizardGameDir = val;
+  if (state.inspectData) inspectEditBin();
+}
+
 async function inspectEditBin() {
   const editPath = document.getElementById("wiz-edit-path").value.trim();
   const gameDir = document.getElementById("wiz-game-dir").value.trim();
@@ -178,6 +209,8 @@ async function inspectEditBin() {
     const qs = new URLSearchParams({ edit_path: editPath, game_dir: gameDir });
     const data = await api(`/api/editbin/inspect?${qs.toString()}`);
     state.inspectData = data;
+    state.wizardGameDir = data.game_dir || gameDir;
+    state.emblemSig = data.emblem_sig || String(Date.now());
     statusEl.textContent = `✓ ${data.total_players.toLocaleString("es-CL")} jugadores y ${data.leagues.length} ligas cargadas.`;
 
     const mainSel = document.getElementById("wiz-main-league");
@@ -328,10 +361,11 @@ async function refreshDashboard() {
   state.dashboard = data;
   const m = data.meta;
   const f = data.features;
+  state.emblemSig = m.emblem_sig || String(Date.now());
 
   const sbEmb = document.getElementById("sb-emblem");
   if (m.user_team_id) {
-    sbEmb.src = `/api/emblem/${m.user_team_id}.png`;
+    sbEmb.src = crestUrl(m.user_team_id, state.careerId);
     sbEmb.style.visibility = "visible";
   } else {
     sbEmb.style.visibility = "hidden";
@@ -1187,8 +1221,21 @@ async function renderBridge() {
       <div class="panel">
         <div class="panel-head"><h2>Estado del Puente PES 2013</h2></div>
         <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:16px;">
-          <div><span class="muted">Archivo EDIT.bin:</span><br/><code>${esc(m.edit_path)}</code></div>
-          <div><span class="muted">Carpeta PES 2013:</span><br/><code>${esc(m.game_dir || "No configurada")}</code></div>
+          <div class="form-row">
+            <label>Archivo EDIT.bin</label>
+            <input id="br-edit-path" type="text" value="${esc(m.edit_path)}" />
+          </div>
+          <div class="form-row">
+            <label>Carpeta de instalación de PES 2013 (de donde se leen escudos y pes2013.exe)</label>
+            ${m.game_dirs && m.game_dirs.length ? `
+              <select style="margin-bottom:6px;" onchange="document.getElementById('br-game-dir').value=this.value">
+                ${m.game_dirs.map(d => `<option value="${esc(d)}" ${d === m.game_dir ? "selected" : ""}>Detectado: ${esc(d)}</option>`).join("")}
+              </select>` : ""}
+            <input id="br-game-dir" type="text" value="${esc(m.game_dir || "")}" />
+          </div>
+          <div>
+            <button class="btn btn-secondary btn-sm" onclick="saveBridgePaths()">💾 Guardar Rutas y Recargar Escudos</button>
+          </div>
           <div><span class="muted">Proceso pes2013.exe:</span> <span class="pill ${m.pes2013_running ? "pill-green" : "pill-muted"}">${m.pes2013_running ? "● En ejecución" : "Cerrado"}</span></div>
           <div><span class="muted">Última sincronización:</span> <strong>${esc(m.last_sync_at || "Nunca")}</strong></div>
           <div><span class="muted">Respaldo original intacto:</span> <span class="pill ${m.backup_exists ? "pill-green" : "pill-gold"}">${m.backup_exists ? "✓ EDIT.bin.pes13manager-original protegido" : "Se creará automáticamente en el primer sync"}</span></div>
@@ -1221,6 +1268,24 @@ async function renderBridge() {
       </div>
     </div>
   `;
+}
+
+async function saveBridgePaths() {
+  try {
+    const res = await api(`/api/careers/${state.careerId}/settings/paths`, {
+      method: "POST",
+      body: JSON.stringify({
+        edit_path: document.getElementById("br-edit-path").value.trim(),
+        game_dir: document.getElementById("br-game-dir").value.trim(),
+      }),
+    });
+    state.emblemSig = res.emblem_sig || String(Date.now());
+    toast("Rutas actualizadas y escudos recargados desde el juego.");
+    await refreshDashboard();
+    renderBridge();
+  } catch (e) {
+    toast(e.message, true);
+  }
 }
 
 async function saveFeatureToggles() {
