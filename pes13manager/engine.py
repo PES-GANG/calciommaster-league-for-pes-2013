@@ -19,6 +19,7 @@ from .pes13_io import (
     SLOTS,
     EditBin,
     formation_shape,
+    patch_option_bin_teams,
     role_for_position,
     update_role_lane,
 )
@@ -1909,9 +1910,10 @@ def sync_to_editbin(db: CareerDB, fixture_id: Optional[int] = None, auto_restore
     if not edit_path or not os.path.isfile(edit_path):
         raise ValueError(f"No se encontró EDIT.bin en: {edit_path}")
 
-    # Snapshot pre-session EDIT.bin before modifying it
+    # Snapshot pre-session EDIT.bin & OPTION.bin before modifying them
     career_id = db.get_meta("career_id") or ""
-    membridge.begin_clean_session(edit_path, career_id=career_id, fixture_id=fixture_id, auto_restore=auto_restore)
+    game_dir = db.get_meta("game_dir") or ""
+    membridge.begin_clean_session(edit_path, career_id=career_id, fixture_id=fixture_id, auto_restore=auto_restore, game_dir=game_dir)
 
     eb = EditBin(edit_path)
     features = db.get_features()
@@ -1920,12 +1922,16 @@ def sync_to_editbin(db: CareerDB, fixture_id: Optional[int] = None, auto_restore
     active_teams = db.conn.execute("SELECT * FROM teams WHERE division_id > 0").fetchall()
     match_team_ids = set()
     match_info = None
+    match_home_id = 0
+    match_away_id = 0
     if fixture_id:
         fix = db.conn.execute("SELECT * FROM fixtures WHERE id = ?", (fixture_id,)).fetchone()
         if fix:
-            match_team_ids = {fix["home_team_id"], fix["away_team_id"]}
-            ht = db.get_team(fix["home_team_id"])
-            at = db.get_team(fix["away_team_id"])
+            match_home_id = int(fix["home_team_id"])
+            match_away_id = int(fix["away_team_id"])
+            match_team_ids = {match_home_id, match_away_id}
+            ht = db.get_team(match_home_id)
+            at = db.get_team(match_away_id)
             match_info = f"{ht['name']} vs {at['name']}" if ht and at else ""
 
     # Collect all players belonging to synced teams so we remove duplicates from other club squads in EDIT.bin
@@ -2024,6 +2030,15 @@ def sync_to_editbin(db: CareerDB, fixture_id: Optional[int] = None, auto_restore
                 continue
 
     eb.save(edit_path, make_backup=True)
+
+    # Pre-select exact Home & Away teams in OPTION.bin (0x33E / 0x340) so Exhibition opens with them ready!
+    option_patched = False
+    if match_home_id > 0 and match_away_id > 0:
+        try:
+            option_patched = patch_option_bin_teams(edit_path, match_home_id, match_away_id)
+        except Exception:
+            option_patched = False
+
     ts = time.strftime("%Y-%m-%d %H:%M:%S")
     db.set_meta("last_sync_at", ts)
     db.commit()
@@ -2034,6 +2049,9 @@ def sync_to_editbin(db: CareerDB, fixture_id: Optional[int] = None, auto_restore
         "teams_written": teams_written,
         "players_updated": players_updated,
         "match_info": match_info,
+        "home_team_id": match_home_id,
+        "away_team_id": match_away_id,
+        "option_patched": option_patched,
         "warnings": benched_warnings,
         "synced_at": ts,
         "backup_exists": os.path.isfile(edit_path + ".pes13manager-original"),

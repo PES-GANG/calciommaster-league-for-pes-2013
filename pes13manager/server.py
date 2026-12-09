@@ -30,9 +30,13 @@ from .pes13_io import (
     EmblemExtractor,
     autodetect_paths,
     formation_shape,
+    install_kitserver_mlplus,
     is_pes2013_running,
+    kitserver_mlplus_status,
     launch_pes2013,
     restore_original_editbin,
+    uninstall_kitserver_mlplus,
+    write_kitserver_match_trigger,
 )
 
 STATIC_DIR = os.path.join(BASE_DIR, "static")
@@ -406,6 +410,9 @@ class ManagerHandler(BaseHTTPRequestHandler):
                     "backup_exists": bool(edit_path and os.path.isfile(edit_path + ".pes13manager-original")),
                     "session_active": membridge.load_active_session() is not None,
                     "live_match": membridge.get_live_or_captured_match(),
+                    "kitserver_mlplus": kitserver_mlplus_status(game_dir),
+                    "direct_mode": meta.get("direct_mode", "auto"),
+                    "direct_auto_nav": meta.get("direct_auto_nav", "false") == "true",
                 },
                 "features": features,
                 "divisions": divs,
@@ -870,11 +877,56 @@ class ManagerHandler(BaseHTTPRequestHandler):
             auto_restore = bool(body.get("auto_restore", True))
             res = engine.sync_to_editbin(db, fixture_id=fid, auto_restore=auto_restore)
             _EDIT_CACHE.pop(res["edit_path"], None)
+
             if body.get("launch_game"):
-                ok, msg = launch_pes2013(db.get_meta("game_dir") or "")
+                game_dir = db.get_meta("game_dir") or ""
+                direct_mode = db.get_meta("direct_mode", "auto") or "auto"
+                auto_nav = db.get_meta("direct_auto_nav", "false") == "true"
+                user_tid = int(db.get_meta("user_team_id", "0"))
+                h_id = int(res.get("home_team_id") or 0)
+                a_id = int(res.get("away_team_id") or 0)
+                user_side = "away" if (user_tid and user_tid == a_id) else "home"
+
+                ks_stat = kitserver_mlplus_status(game_dir)
+                chosen_direct = "off"
+                if h_id > 0 and a_id > 0 and direct_mode != "off":
+                    if direct_mode == "kitserver" or (direct_mode == "auto" and ks_stat["has_kitserver"]):
+                        if not ks_stat["dll_installed"] or not ks_stat["config_enabled"]:
+                            install_kitserver_mlplus(game_dir)
+                        write_kitserver_match_trigger(game_dir, h_id, a_id, user_side=user_side, auto_nav=auto_nav)
+                        chosen_direct = "kitserver"
+                    elif direct_mode in ("external", "auto"):
+                        chosen_direct = "external"
+
+                ok, msg = launch_pes2013(game_dir)
+                if ok and chosen_direct == "external" and h_id > 0 and a_id > 0:
+                    membridge.start_external_direct_match(h_id, a_id, user_side=user_side, auto_nav=auto_nav)
                 res["launch_ok"] = ok
+                res["direct_used"] = chosen_direct
                 res["launch_message"] = msg
             self._send_json(res)
+            return
+
+        if sub == "pes/kitserver_install":
+            game_dir = db.get_meta("game_dir") or ""
+            ok, msg = install_kitserver_mlplus(game_dir)
+            self._send_json({"ok": ok, "message": msg, "status": kitserver_mlplus_status(game_dir)}, status=200 if ok else 400)
+            return
+
+        if sub == "pes/kitserver_uninstall":
+            game_dir = db.get_meta("game_dir") or ""
+            ok, msg = uninstall_kitserver_mlplus(game_dir)
+            self._send_json({"ok": ok, "message": msg, "status": kitserver_mlplus_status(game_dir)}, status=200 if ok else 400)
+            return
+
+        if sub == "settings/direct":
+            mode = body.get("direct_mode", "auto")
+            if mode not in ("auto", "kitserver", "external", "off"):
+                raise ValueError("Modo de salto directo inválido")
+            db.set_meta("direct_mode", mode)
+            db.set_meta("direct_auto_nav", bool(body.get("direct_auto_nav", False)))
+            db.commit()
+            self._send_json({"ok": True, "direct_mode": mode, "direct_auto_nav": bool(body.get("direct_auto_nav", False))})
             return
 
         if sub == "settings/paths":

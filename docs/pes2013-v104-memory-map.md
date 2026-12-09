@@ -43,3 +43,11 @@ Verificado en vivo el 8 dic 2026 mediante lectura `ReadProcessMemory` (solo lect
 - `+0x14` (`u16`): Faltas cometidas
 - `+0x1C` (`u8`): Tarjetas amarillas (verificado con Enzo Roco `1` y Nicolás Meza `1`)
 - `+0x1D` (`u8`): Tarjetas rojas (verificado con expulsión de Nicolás Meza `1`, `0x0101` = `257`)
+
+## Preselección directa de Exhibición (`OPTION.bin` + `mlplus.dll`)
+
+- **`OPTION.bin` (cifrado con el mismo esquema CRC16/CRC32/LCG que `EDIT.bin`)**:
+  - `0x33E` (`u16`): último equipo **Local** usado en Exhibición (cargado en `*(0x019E8240)+0x1E` y `*(0x019E8244)+0x1E` al iniciar `pes2013.exe`).
+  - `0x340` (`u16`): último equipo **Visitante** usado en Exhibición (cargado en `*(0x019E8240)+0x20` y `*(0x019E8244)+0x20`).
+- **Opción B (`mlplus.dll`, módulo Kitserver 13 x86)**: cargado por `kload.dll` vía `dll = mlplus` en `kitserver\config.txt`. Lee `kitserver\mlplus_match.txt` (`home_id`, `away_id`, `auto_nav`) y escribe en memoria ambos structs de configuración + opcionalmente avanza menús al entrar.
+- **Opción A (respaldo externo sin Kitserver)**: parchea temporalmente `OPTION.bin` (`0x33E`/`0x340`) antes de lanzar `pes2013.exe`, sincroniza `*(0x019E8240)`/`*(0x019E8244)` vía `WriteProcessMemory` y opcionalmente envía pulsaciones `SendInput` (solo si el usuario activa `auto_nav`). Tanto `EDIT.bin` como `OPTION.bin` y `mlplus_match.txt` se restauran automáticamente al cerrar `pes2013.exe`.

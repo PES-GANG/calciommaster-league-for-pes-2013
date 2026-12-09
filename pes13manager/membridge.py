@@ -20,7 +20,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .db import DATA_DIR, ensure_dirs
-from .pes13_io import is_pes2013_running
+from .pes13_io import clear_kitserver_match_trigger, is_pes2013_running, option_bin_path_for
 
 SESSION_META_PATH = os.path.join(DATA_DIR, "active_session.json")
 
@@ -61,6 +61,8 @@ ADDR_RECENT_GOAL_MINS = 0x016F0BF0 # 4 x u8 (newest-first, 0xFF = empty)
 ADDR_RECENT_GOAL_PIDS = 0x016F0BF4 # up to 4 x u16 (newest-first player IDs)
 ADDR_HOME_SLOT_MAP = 0x01A25E30    # 18 x u8: matchday slot 0..17 -> EDIT.bin squad_slot 0..31 (0xFF = unused)
 ADDR_AWAY_SLOT_MAP = 0x01A25E42    # 18 x u8: matchday slot 0..17 -> EDIT.bin squad_slot 0..31 (0xFF = unused)
+ADDR_MATCH_CFG_PTR_1 = 0x019E8240  # ptr -> struct { +0x1E u16 home, +0x20 u16 away }
+ADDR_MATCH_CFG_PTR_2 = 0x019E8244  # ptr -> mirror struct
 
 
 def session_backup_path(edit_path: str) -> str:
@@ -77,11 +79,17 @@ def load_active_session() -> Optional[Dict[str, Any]]:
         return None
 
 
-def begin_clean_session(edit_path: str, career_id: str, fixture_id: Optional[int] = None, auto_restore: bool = True) -> Dict[str, Any]:
-    """Snapshots the user's real EDIT.bin before Master League+ writes career changes.
+def begin_clean_session(
+    edit_path: str,
+    career_id: str,
+    fixture_id: Optional[int] = None,
+    auto_restore: bool = True,
+    game_dir: str = "",
+) -> Dict[str, Any]:
+    """Snapshots the user's real EDIT.bin (and OPTION.bin if present) before Master League+ writes career changes.
 
-    If a session is already active for the same EDIT.bin, preserves the existing pre-session snapshot
-    so the original user EDIT.bin is never overwritten by an intermediate career sync.
+    If a session is already active for the same EDIT.bin, preserves the existing pre-session snapshots
+    so the original user saves are never overwritten by an intermediate career sync.
     """
     ensure_dirs()
     with _session_lock:
@@ -90,9 +98,21 @@ def begin_clean_session(edit_path: str, career_id: str, fixture_id: Optional[int
         if not existing or existing.get("edit_path") != edit_path or not os.path.isfile(bak_path):
             if os.path.isfile(edit_path):
                 shutil.copy2(edit_path, bak_path)
+
+        opt_path = option_bin_path_for(edit_path)
+        opt_bak = opt_path + ".mlplus-session-bak" if opt_path else ""
+        if opt_path and os.path.isfile(opt_path):
+            if not existing or existing.get("option_path") != opt_path or not os.path.isfile(opt_bak):
+                shutil.copy2(opt_path, opt_bak)
+        else:
+            opt_path, opt_bak = "", ""
+
         info = {
             "edit_path": edit_path,
             "backup_path": bak_path,
+            "option_path": opt_path,
+            "option_backup_path": opt_bak,
+            "game_dir": game_dir or (existing.get("game_dir", "") if existing else ""),
             "career_id": career_id,
             "fixture_id": fixture_id,
             "auto_restore": bool(auto_restore),
@@ -106,13 +126,16 @@ def begin_clean_session(edit_path: str, career_id: str, fixture_id: Optional[int
 
 
 def restore_session(reason: str = "manual") -> Tuple[bool, str]:
-    """Restores EDIT.bin from the active session snapshot and clears session state."""
+    """Restores EDIT.bin & OPTION.bin from the active session snapshots and cleans up trigger files."""
     with _session_lock:
         info = load_active_session()
         if not info:
             return False, "No hay sesión temporal activa que restaurar."
         edit_path = info.get("edit_path", "")
         bak_path = info.get("backup_path", "")
+        opt_path = info.get("option_path", "")
+        opt_bak = info.get("option_backup_path", "")
+        game_dir = info.get("game_dir", "")
         restored = False
         msg = ""
         if bak_path and os.path.isfile(bak_path) and edit_path:
@@ -125,6 +148,17 @@ def restore_session(reason: str = "manual") -> Tuple[bool, str]:
                 return False, f"No se pudo restaurar EDIT.bin: {e}"
         else:
             msg = "Respaldo de sesión no encontrado; sesión limpiada."
+
+        if opt_bak and os.path.isfile(opt_bak) and opt_path:
+            try:
+                shutil.copy2(opt_bak, opt_path)
+                os.remove(opt_bak)
+                msg = f"EDIT.bin y OPTION.bin restaurados automáticamente ({reason})."
+            except OSError:
+                pass
+
+        if game_dir:
+            clear_kitserver_match_trigger(game_dir)
 
         try:
             if os.path.isfile(SESSION_META_PATH):
@@ -246,6 +280,8 @@ _k32.CloseHandle.argtypes = [wt.HANDLE]
 _k32.CloseHandle.restype = wt.BOOL
 _k32.ReadProcessMemory.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
 _k32.ReadProcessMemory.restype = wt.BOOL
+_k32.WriteProcessMemory.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+_k32.WriteProcessMemory.restype = wt.BOOL
 _k32.VirtualQueryEx.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.POINTER(MEMORY_BASIC_INFORMATION), ctypes.c_size_t]
 _k32.VirtualQueryEx.restype = ctypes.c_size_t
 _k32.CreateToolhelp32Snapshot.argtypes = [wt.DWORD, wt.DWORD]
@@ -313,6 +349,11 @@ class Pes13Memory:
     def read_u32(self, addr: int) -> Optional[int]:
         b = self.read_bytes(addr, 4)
         return struct.unpack("<I", b)[0] if b and len(b) == 4 else None
+
+    def write_bytes(self, addr: int, data: bytes) -> bool:
+        written = ctypes.c_size_t(0)
+        buf = ctypes.create_string_buffer(data, len(data))
+        return bool(_k32.WriteProcessMemory(self.handle, ctypes.c_void_p(addr), buf, len(data), ctypes.byref(written)))
 
     def iter_readable_regions(self, min_addr: int = 0x00400000, max_addr: int = 0x7FFF0000):
         mbi = MEMORY_BASIC_INFORMATION()
@@ -466,3 +507,102 @@ def get_live_or_captured_match() -> Optional[Dict[str, Any]]:
 def clear_captured_match() -> None:
     global _last_captured_match
     _last_captured_match = None
+
+
+# ------------------------------------------------------------------ Option A: External Direct Match (for users WITHOUT Kitserver)
+
+_u32 = ctypes.WinDLL("user32", use_last_error=True)
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wt.WORD),
+        ("wScan", wt.WORD),
+        ("dwFlags", wt.DWORD),
+        ("time", wt.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [("ki", _KEYBDINPUT), ("_pad", ctypes.c_byte * 32)]
+
+
+class _INPUT(ctypes.Structure):
+    _fields_ = [("type", wt.DWORD), ("u", _INPUT_UNION)]
+
+
+def _send_scancode_ext(scan: int, extended: bool = False) -> None:
+    ext = 0x0001 if extended else 0
+    inp_down = _INPUT(type=1, u=_INPUT_UNION(ki=_KEYBDINPUT(wVk=0, wScan=scan, dwFlags=0x0008 | ext, time=0, dwExtraInfo=0)))
+    inp_up = _INPUT(type=1, u=_INPUT_UNION(ki=_KEYBDINPUT(wVk=0, wScan=scan, dwFlags=0x0008 | 0x0002 | ext, time=0, dwExtraInfo=0)))
+    _u32.SendInput(1, ctypes.byref(inp_down), ctypes.sizeof(_INPUT))
+    time.sleep(0.065)
+    _u32.SendInput(1, ctypes.byref(inp_up), ctypes.sizeof(_INPUT))
+
+
+def _is_pid_foreground(pid: int) -> bool:
+    hwnd = _u32.GetForegroundWindow()
+    if not hwnd:
+        return False
+    fg_pid = wt.DWORD(0)
+    _u32.GetWindowThreadProcessId(hwnd, ctypes.byref(fg_pid))
+    return int(fg_pid.value) == pid
+
+
+def start_external_direct_match(home_id: int, away_id: int, user_side: str = "home", auto_nav: bool = False) -> None:
+    """Option A fallback (no Kitserver required): injects Home/Away into pes2013.exe v1.04 RAM
+    via WriteProcessMemory and optionally auto-navigates menus via hardware scan codes until Pre-Match.
+    """
+    def _runner() -> None:
+        deadline = time.time() + 60.0
+        pid = None
+        while time.time() < deadline:
+            pid = find_pes2013_pid()
+            if pid:
+                break
+            time.sleep(0.35)
+        if not pid:
+            return
+
+        payload = struct.pack("<HH", int(home_id) & 0xFFFF, int(away_id) & 0xFFFF)
+        injected = False
+        nav_step = 0
+        start_t = time.time()
+        last_key = 0.0
+
+        while time.time() < deadline:
+            time.sleep(0.25)
+            cur_pid = find_pes2013_pid()
+            if cur_pid != pid:
+                return
+            try:
+                with Pes13Memory(pid, writable=True) as mem:
+                    confirmed = mem.read_u32(ADDR_HOME_TEAM_ID)
+                    if confirmed == int(home_id):
+                        return  # Pre-Match confirmed!
+                    for ptr_addr in (ADDR_MATCH_CFG_PTR_1, ADDR_MATCH_CFG_PTR_2):
+                        obj = mem.read_u32(ptr_addr)
+                        if obj and 0x00400000 <= obj < 0x7FFF0000:
+                            if mem.write_bytes(obj + 0x1E, payload):
+                                injected = True
+            except Exception:
+                continue
+
+            if auto_nav and injected and (time.time() - start_t) >= 5.0 and (time.time() - last_key) >= 1.25:
+                if not _is_pid_foreground(pid):
+                    continue
+                if nav_step in (0, 1, 2):
+                    _send_scancode_ext(0x1C, False)  # Enter
+                elif nav_step == 3:
+                    _send_scancode_ext(0x4D if user_side == "away" else 0x4B, True)
+                    time.sleep(0.18)
+                    _send_scancode_ext(0x1C, False)
+                elif nav_step <= 8:
+                    _send_scancode_ext(0x1C, False)
+                else:
+                    return
+                nav_step += 1
+                last_key = time.time()
+
+    threading.Thread(target=_runner, name="mlplus-ext-directmatch", daemon=True).start()

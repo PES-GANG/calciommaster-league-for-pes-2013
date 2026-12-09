@@ -1034,3 +1034,149 @@ def restore_original_editbin(edit_path: str) -> Tuple[bool, str]:
         return False, "No existe copia original (EDIT.bin.pes13manager-original) todavía."
     shutil.copy2(orig, edit_path)
     return True, "EDIT.bin restaurado a su estado original previo a Master League+."
+
+
+# ------------------------------------------------------------------ OPTION.bin pre-selection & Kitserver mlplus.dll
+
+OPTION_HOME_TEAM_OFF = 0x33E  # u16: pre-selected Home team ID in Exhibition
+OPTION_AWAY_TEAM_OFF = 0x340  # u16: pre-selected Away team ID in Exhibition
+
+
+def option_bin_path_for(edit_path: str) -> str:
+    if not edit_path:
+        return ""
+    return os.path.join(os.path.dirname(edit_path), "OPTION.bin")
+
+
+def patch_option_bin_teams(edit_path: str, home_team_id: int, away_team_id: int) -> bool:
+    """Writes pre-selected Exhibition Home & Away team IDs into OPTION.bin (with valid PES 2013 checksums)."""
+    opt_path = option_bin_path_for(edit_path)
+    if not opt_path or not os.path.isfile(opt_path):
+        return False
+    with open(opt_path, "rb") as f:
+        raw = f.read()
+    if len(raw) < OPTION_AWAY_TEAM_OFF + 2 or raw[:4] != MAGIC:
+        return False
+    plain = decrypt(raw)
+    struct.pack_into("<HH", plain, OPTION_HOME_TEAM_OFF, int(home_team_id) & 0xFFFF, int(away_team_id) & 0xFFFF)
+    with open(opt_path, "wb") as f:
+        f.write(encrypt(plain))
+    return True
+
+
+def bundled_mlplus_dll_path() -> str:
+    import sys
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return os.path.join(base, "assets", "mlplus.dll")
+
+
+def kitserver_mlplus_status(game_dir: str) -> Dict[str, Any]:
+    ks = _kitserver_dir(game_dir)
+    if not ks:
+        return {"has_kitserver": False, "kitserver_dir": "", "dll_installed": False, "config_enabled": False}
+    dll_path = os.path.join(ks, "mlplus.dll")
+    cfg_path = os.path.join(ks, "config.txt")
+    cfg_enabled = False
+    try:
+        txt = open(cfg_path, "rb").read().decode("utf-8-sig", "replace")
+        for ln in txt.splitlines():
+            s = ln.strip().lower()
+            if s.startswith("dll") and "mlplus" in s and not s.startswith("#"):
+                cfg_enabled = True
+                break
+    except OSError:
+        pass
+    return {
+        "has_kitserver": True,
+        "kitserver_dir": ks,
+        "dll_installed": os.path.isfile(dll_path),
+        "config_enabled": cfg_enabled,
+    }
+
+
+def install_kitserver_mlplus(game_dir: str) -> Tuple[bool, str]:
+    ks = _kitserver_dir(game_dir)
+    if not ks:
+        return False, "No se encontró carpeta Kitserver (config.txt) en la instalación."
+    src = bundled_mlplus_dll_path()
+    if not os.path.isfile(src):
+        return False, f"No se encontró el módulo mlplus.dll empaquetado ({src})."
+    dest = os.path.join(ks, "mlplus.dll")
+    shutil.copy2(src, dest)
+
+    cfg_path = os.path.join(ks, "config.txt")
+    bak_path = cfg_path + ".mlplus-orig"
+    if not os.path.isfile(bak_path):
+        shutil.copy2(cfg_path, bak_path)
+
+    txt = open(cfg_path, "rb").read().decode("utf-8-sig", "replace")
+    lines = txt.splitlines()
+    already = any(ln.strip().lower().startswith("dll") and "mlplus" in ln.lower() and not ln.strip().startswith("#") for ln in lines)
+    if not already:
+        out_lines = []
+        inserted = False
+        in_kload = False
+        for ln in lines:
+            s = ln.strip().lower()
+            if s.startswith("["):
+                if in_kload and not inserted:
+                    out_lines.append("dll = mlplus")
+                    inserted = True
+                in_kload = (s == "[kload]")
+            out_lines.append(ln)
+        if not inserted:
+            if not in_kload:
+                out_lines.append("")
+                out_lines.append("[kload]")
+            out_lines.append("dll = mlplus")
+        with open(cfg_path, "w", encoding="utf-8", newline="\r\n") as f:
+            f.write("\n".join(out_lines) + "\n")
+    return True, f"Módulo nativo mlplus.dll instalado y activado en {ks}."
+
+
+def uninstall_kitserver_mlplus(game_dir: str) -> Tuple[bool, str]:
+    ks = _kitserver_dir(game_dir)
+    if not ks:
+        return False, "No se encontró carpeta Kitserver."
+    for fn in ("mlplus.dll", "mlplus_match.txt"):
+        fp = os.path.join(ks, fn)
+        if os.path.isfile(fp):
+            try:
+                os.remove(fp)
+            except OSError:
+                pass
+    cfg_path = os.path.join(ks, "config.txt")
+    if os.path.isfile(cfg_path):
+        txt = open(cfg_path, "rb").read().decode("utf-8-sig", "replace")
+        kept = [ln for ln in txt.splitlines() if not (ln.strip().lower().startswith("dll") and "mlplus" in ln.lower())]
+        with open(cfg_path, "w", encoding="utf-8", newline="\r\n") as f:
+            f.write("\n".join(kept) + "\n")
+    return True, "Módulo mlplus.dll desinstalado limpiamente de Kitserver."
+
+
+def write_kitserver_match_trigger(game_dir: str, home_id: int, away_id: int, user_side: str = "home", auto_nav: bool = False) -> Optional[str]:
+    ks = _kitserver_dir(game_dir)
+    if not ks:
+        return None
+    trig = os.path.join(ks, "mlplus_match.txt")
+    with open(trig, "w", encoding="utf-8") as f:
+        f.write(
+            f"# Master League+ Direct Match (se consume automáticamente al arrancar PES 2013)\n"
+            f"home={int(home_id)}\n"
+            f"away={int(away_id)}\n"
+            f"user_side={user_side}\n"
+            f"auto_nav={1 if auto_nav else 0}\n"
+        )
+    return trig
+
+
+def clear_kitserver_match_trigger(game_dir: str) -> None:
+    ks = _kitserver_dir(game_dir)
+    if not ks:
+        return
+    trig = os.path.join(ks, "mlplus_match.txt")
+    if os.path.isfile(trig):
+        try:
+            os.remove(trig)
+        except OSError:
+            pass

@@ -1502,6 +1502,7 @@ async function renderBridge() {
   await refreshDashboard();
   const m = state.dashboard.meta;
   const f = state.dashboard.features;
+  const ks = m.kitserver_mlplus || {};
   const el = document.getElementById("view-content");
 
   el.innerHTML = `
@@ -1526,7 +1527,7 @@ async function renderBridge() {
           </div>
           <div><span class="muted">Proceso pes2013.exe:</span> <span class="pill ${m.pes2013_running ? "pill-green" : "pill-muted"}">${m.pes2013_running ? "● En ejecución" : "Cerrado"}</span></div>
           <div><span class="muted">Última sincronización:</span> <strong>${esc(m.last_sync_at || "Nunca")}</strong></div>
-          <div><span class="muted">Sesión temporal de EDIT.bin:</span> <span class="pill ${m.session_active ? "pill-gold" : "pill-green"}">${m.session_active ? "● Activa (se restaurará automáticamente al cerrar PES 2013 o Master League+)" : "✓ Original intacto en disco"}</span></div>
+          <div><span class="muted">Sesión temporal (EDIT.bin + OPTION.bin):</span> <span class="pill ${m.session_active ? "pill-gold" : "pill-green"}">${m.session_active ? "● Activa (se restaurarán automáticamente al cerrar PES 2013 o Master League+)" : "✓ Originales intactos en disco"}</span></div>
           <div><span class="muted">Respaldo permanente:</span> <span class="pill ${m.backup_exists ? "pill-green" : "pill-gold"}">${m.backup_exists ? "✓ EDIT.bin.pes13manager-original protegido" : "Se creará automáticamente en el primer sync"}</span></div>
         </div>
 
@@ -1535,28 +1536,99 @@ async function renderBridge() {
           <button class="btn btn-secondary" onclick="launchPesOnly()">🚀 Lanzar PES 2013</button>
           <button class="btn btn-danger" onclick="restoreOriginalEditBin()">↩ Restaurar EDIT.bin Original</button>
         </div>
-        <p class="muted" style="margin-top:14px;font-size:0.82rem;">
-          <strong>Cómo funciona el flujo de partido:</strong> Antes de jugar, pulsa <em>Preparar EDIT.bin y Jugar en PES 2013</em>. La app respalda tu <code>EDIT.bin</code> original, escribe traspasos, dorsales, crecimiento de jugadores y el XI titular de ambos equipos (sacando lesionados y suspendidos), y abre el juego. Juegas en <strong>Partido de Exhibición</strong> y luego registras el marcador aquí.
-        </p>
       </div>
 
       <div class="panel">
-        <div class="panel-head"><h2>Módulos de la Carrera (Estilo CalcioM)</h2></div>
-        <p class="muted" style="margin-bottom:14px;">Puedes activar o desactivar sistemas en cualquier momento (por ejemplo, convertir una Liga Normal en Liga Máster o viceversa):</p>
-        <div class="toggles-grid" style="grid-template-columns:1fr;gap:10px;">
-          <label class="toggle"><input id="set-finances" type="checkbox" ${f.finances ? "checked" : ""} /> <span>Finanzas, presupuesto y premios económicos</span></label>
-          <label class="toggle"><input id="set-transfers" type="checkbox" ${f.transfers ? "checked" : ""} /> <span>Mercado de fichajes, préstamos y contratos</span></label>
-          <label class="toggle"><input id="set-fatigue" type="checkbox" ${f.fatigue ? "checked" : ""} /> <span>Fatiga / resistencia entre partidos</span></label>
-          <label class="toggle"><input id="set-injuries" type="checkbox" ${f.injuries ? "checked" : ""} /> <span>Lesiones de partido</span></label>
-          <label class="toggle"><input id="set-development" type="checkbox" ${f.development ? "checked" : ""} /> <span>Desarrollo y envejecimiento de jugadores (OVR)</span></label>
-          <label class="toggle"><input id="set-suspensions" type="checkbox" ${f.suspensions ? "checked" : ""} /> <span>Suspensiones por tarjetas amarillas / rojas</span></label>
-        </div>
-        <div style="margin-top:16px;">
-          <button class="btn btn-primary" onclick="saveFeatureToggles()">Guardar Preferencias</button>
+        <div class="panel-head"><h2>⚡ Salto Directo al Partido (Opción B + Opción A)</h2></div>
+        <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:14px;">
+          <div>
+            <span class="muted">Estado de Kitserver 13:</span>
+            ${ks.has_kitserver
+              ? `<span class="pill ${ks.dll_installed && ks.config_enabled ? "pill-green" : "pill-cyan"}">${ks.dll_installed && ks.config_enabled ? "✓ mlplus.dll instalado y activo (Opción B)" : "Kitserver detectado (mlplus.dll se instalará al lanzar)"}</span>`
+              : `<span class="pill pill-gold">Sin Kitserver — usará Opción A (inyector externo Win32)</span>`}
+          </div>
+          <div class="form-row">
+            <label>Método de preselección / salto directo</label>
+            <select id="br-direct-mode">
+              <option value="auto" ${m.direct_mode === "auto" ? "selected" : ""}>Automático (Opción B Kitserver si existe; sino Opción A externa)</option>
+              <option value="kitserver" ${m.direct_mode === "kitserver" ? "selected" : ""}>Opción B — Módulo nativo Kitserver (mlplus.dll)</option>
+              <option value="external" ${m.direct_mode === "external" ? "selected" : ""}>Opción A — Sin Kitserver (OPTION.bin + inyector externo Win32)</option>
+              <option value="off" ${m.direct_mode === "off" ? "selected" : ""}>Desactivado (solo sincronizar EDIT.bin)</option>
+            </select>
+          </div>
+          <label class="toggle">
+            <input id="br-direct-autonav" type="checkbox" ${m.direct_auto_nav ? "checked" : ""} />
+            <span>Auto-navegar menús con teclado hasta la previa del partido (desmarcar si juegas con mando Xbox/PS para elegir bando con el mando)</span>
+          </label>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:4px;">
+            <button class="btn btn-primary btn-sm" onclick="saveDirectSettings()">Guardar Modo Directo</button>
+            ${ks.has_kitserver ? `
+              <button class="btn btn-secondary btn-sm" onclick="installKitserverDll()">Instalar / Actualizar mlplus.dll</button>
+              ${ks.dll_installed ? `<button class="btn btn-danger btn-sm" onclick="uninstallKitserverDll()">Desinstalar mlplus.dll</button>` : ""}
+            ` : ""}
+          </div>
+          <p class="muted" style="font-size:0.8rem;margin-top:4px;">
+            Al lanzar un partido, Master League+ escribe automáticamente tus dos clubes en <code>OPTION.bin</code> y en RAM (<code>mlplus.dll</code> o inyector externo) para que Exhibición abra con el Local y Visitante ya elegidos. Cuando abres PES 2013 fuera de Master League+, <code>mlplus.dll</code> queda inactivo y el juego arranca 100% normal.
+          </p>
         </div>
       </div>
     </div>
+
+    <div class="panel">
+      <div class="panel-head"><h2>Módulos de la Carrera (Estilo CalcioM)</h2></div>
+      <p class="muted" style="margin-bottom:14px;">Puedes activar o desactivar sistemas en cualquier momento:</p>
+      <div class="toggles-grid" style="gap:10px;">
+        <label class="toggle"><input id="set-finances" type="checkbox" ${f.finances ? "checked" : ""} /> <span>Finanzas, presupuesto y premios económicos</span></label>
+        <label class="toggle"><input id="set-transfers" type="checkbox" ${f.transfers ? "checked" : ""} /> <span>Mercado de fichajes, préstamos y contratos</span></label>
+        <label class="toggle"><input id="set-fatigue" type="checkbox" ${f.fatigue ? "checked" : ""} /> <span>Fatiga / resistencia entre partidos</span></label>
+        <label class="toggle"><input id="set-injuries" type="checkbox" ${f.injuries ? "checked" : ""} /> <span>Lesiones de partido</span></label>
+        <label class="toggle"><input id="set-development" type="checkbox" ${f.development ? "checked" : ""} /> <span>Desarrollo y evolución de jugadores (OVR)</span></label>
+        <label class="toggle"><input id="set-suspensions" type="checkbox" ${f.suspensions ? "checked" : ""} /> <span>Suspensiones por tarjetas amarillas / rojas</span></label>
+      </div>
+      <div style="margin-top:16px;">
+        <button class="btn btn-primary" onclick="saveFeatureToggles()">Guardar Preferencias</button>
+      </div>
+    </div>
   `;
+}
+
+async function saveDirectSettings() {
+  try {
+    await api(`/api/careers/${state.careerId}/settings/direct`, {
+      method: "POST",
+      body: JSON.stringify({
+        direct_mode: document.getElementById("br-direct-mode").value,
+        direct_auto_nav: document.getElementById("br-direct-autonav").checked,
+      }),
+    });
+    toast("Configuración de Salto Directo guardada.");
+    await refreshDashboard();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function installKitserverDll() {
+  try {
+    const res = await api(`/api/careers/${state.careerId}/pes/kitserver_install`, { method: "POST", body: "{}" });
+    toast(res.message);
+    await refreshDashboard();
+    renderBridge();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function uninstallKitserverDll() {
+  if (!confirm("¿Quitar mlplus.dll de Kitserver? Podrás seguir usando la Opción A (sin Kitserver).")) return;
+  try {
+    const res = await api(`/api/careers/${state.careerId}/pes/kitserver_uninstall`, { method: "POST", body: "{}" });
+    toast(res.message);
+    await refreshDashboard();
+    renderBridge();
+  } catch (e) {
+    toast(e.message, true);
+  }
 }
 
 async function saveBridgePaths() {
@@ -1608,6 +1680,9 @@ async function syncEditBin(launchGame = false, fixtureId = null) {
     let msg = `EDIT.bin sincronizado (${res.teams_written} clubes`;
     if (res.players_updated) msg += `, ${res.players_updated} jugadores con progresión`;
     msg += ").";
+    if (res.option_patched) msg += " Equipos preseleccionados en OPTION.bin.";
+    if (res.direct_used === "kitserver") msg += " Salto Directo: mlplus.dll (Kitserver).";
+    else if (res.direct_used === "external") msg += " Salto Directo: inyector externo (sin Kitserver).";
     if (res.launch_message) msg += " " + res.launch_message;
     toast(msg);
     if (res.warnings?.length) {
